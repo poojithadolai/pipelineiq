@@ -133,3 +133,17 @@ def test_samples_come_from_the_gate_and_counts_are_totalled(profile: dict) -> No
     assert len(table(profile, "readings.csv")["sample_rows"]) == 5
     assert profile["masking"]["entity_counts"]["PERSON"] >= 6
     assert profile["masking"]["total"] == sum(profile["masking"]["entity_counts"].values())
+
+
+def test_abbreviated_month_dates_with_24h_time_are_detected_as_formats() -> None:
+    import polars as pl
+
+    from pipelineiq.profiler import _DATE_SHAPE, _parse_datetimes
+
+    values = pl.Series(["02-Apr-2013 02:00", "03-Apr-2013 14:30:15", "04/Apr/2013 01:00", "05 Apr 2013 23:59",
+                        "06-Apr-2013", "2013-04-07 10:00:00", "02-Apr-2013 25:99"])
+    counts, parsed, rest = _parse_datetimes(values)
+    assert counts == {"%Y-%m-%d %H:%M:%S%.f": 1, "%d-%b-%Y %H:%M:%S": 1, "%d-%b-%Y %H:%M": 1, "%d-%b-%Y": 1,
+                      "%d/%b/%Y %H:%M": 1, "%d %b %Y %H:%M": 1}
+    assert parsed.dt.hour().sort().to_list() == [0, 1, 2, 10, 14, 23]
+    assert rest.to_list() == ["02-Apr-2013 25:99"] and rest.str.contains(_DATE_SHAPE).all()

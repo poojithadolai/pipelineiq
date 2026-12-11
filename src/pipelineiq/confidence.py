@@ -7,6 +7,7 @@ always need a human come from the rule pack's ``approval_policy``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,6 +22,12 @@ from pipelineiq.spec import (
     TransformOp,
 )
 
+# An alternative that merely declines to act is not a competing interpretation.
+_NO_OP = re.compile(
+    r"^\W*(do(es)? nothing|no[- ](op|change|action|transform\w*|conversion|shift|mapping)|none|n/a|"
+    r"leave\b.*\b(as[- ]is|unchanged|alone)|keep\b.*\b(as[- ]is|unchanged)|(as[- ]is|unchanged|ignore|skip)\b)",
+    re.IGNORECASE,
+)
 _ORDER = [Tier.LOW, Tier.MEDIUM, Tier.HIGH]
 UNDECLARED_SENSITIVE_KINDS = {DecisionKind.TIMESTAMP_SEMANTICS, DecisionKind.UNIT_HANDLING}
 
@@ -52,6 +59,7 @@ def decision_coverage(
 ) -> float | None:
     """Share of non-blank values that the chosen parse or cast handles; None when nothing is measurable."""
     shares: list[float] = []
+    formats: dict[str, set[str]] = {}  # column id -> formats the decision parses it with
     for source in output.sources:
         for t in source.transformations:
             if t.decision_id != draft.id:
@@ -59,11 +67,16 @@ def decision_coverage(
             stats = column_stats(profile, inventory, t.column_id)
             if stats is None:
                 continue
-            non_blank = stats["row_count"] - stats["null_count"] - stats["blank_count"]
-            if t.op is TransformOp.PARSE_DATETIME and non_blank > 0:
-                shares.append(min(1.0, stats.get("datetime_formats", {}).get(t.format or "", 0) / non_blank))
+            if t.op is TransformOp.PARSE_DATETIME:
+                formats.setdefault(t.column_id, set()).add(t.format or "")
             elif t.op is TransformOp.CAST_NUMBER:
                 shares.append(float(stats.get("numeric_share", 0.0)))
+    for column_id, used in formats.items():  # several formats of one column add up
+        stats = column_stats(profile, inventory, column_id) or {}
+        non_blank = stats["row_count"] - stats["null_count"] - stats["blank_count"]
+        if non_blank > 0:
+            handled = sum(stats.get("datetime_formats", {}).get(f, 0) for f in used)
+            shares.append(min(1.0, handled / non_blank))
     return round(min(shares), 6) if shares else None
 
 
@@ -82,17 +95,19 @@ def score_decision(draft: DecisionDraft, policy: ApprovalPolicy, coverage: float
             coverage_tier = Tier.LOW
         reasons.append(f"coverage {coverage:.1%} -> {coverage_tier.value}")
 
-    competing = len(draft.alternatives)
-    if competing <= policy.max_competing_high:
+    competing = len([a for a in draft.alternatives if not _NO_OP.match(a.strip())])
+    declared = draft.evidence_kind is EvidenceKind.DECLARED_IN_DATA
+    if declared and (coverage is None or coverage >= policy.min_coverage_high):
+        competing_tier = Tier.HIGH  # the data itself states it; rejected readings do not weaken it
+    elif competing <= policy.max_competing_high:
         competing_tier = Tier.HIGH
     elif competing <= policy.max_competing_medium:
         competing_tier = Tier.MEDIUM
     else:
         competing_tier = Tier.LOW
-    if competing:
+    if competing and competing_tier is not Tier.HIGH:
         reasons.append(f"{competing} competing alternative(s) -> {competing_tier.value}")
 
-    declared = draft.evidence_kind is EvidenceKind.DECLARED_IN_DATA
     tiers = [evidence_tier, coverage_tier, competing_tier]
     if not declared and draft.kind in UNDECLARED_SENSITIVE_KINDS:
         tiers.append(policy.undeclared_max_tier)

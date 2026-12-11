@@ -42,5 +42,12 @@ Evidence kinds and what they require in evidence_refs:
 - stated_in_domain_brief: cite the sentence as a verbatim quote in double quotes (checked against the brief and the
   rule pack text). Never paraphrase inside quotes.
 - inferred: you concluded it from patterns; cite the C###, T## or S### ids you used.
+Declarations in the data come first. When a table has a column that declares a timestamp basis (a low-cardinality
+column naming interval start or end) or a unit, that decision MUST be declared_in_data and cite that column id and a
+real value, as value:C###=<value>; never call it inferred or stated_in_domain_brief. Every unit column mapped to a
+logical unit field needs a unit_handling decision, and every column mapped to a logical event_timestamp field needs
+a timestamp_semantics decision citing its column id, also for sources that need no shift (then the chosen option is
+that the timestamp already is the interval start or the event time). A rejected alternative that only means "leave as
+is / do nothing" is not an alternative: leave alternatives empty unless there is a genuinely different reading.
 Be honest: if a timestamp basis or unit is not declared by the data, say inferred or stated_in_domain_brief. Findings
 of type timestamp_semantics, mixed_units and schema_drift normally need a decision.

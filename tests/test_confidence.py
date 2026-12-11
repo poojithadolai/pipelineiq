@@ -29,8 +29,26 @@ def test_coverage_thresholds() -> None:
 
 
 def test_competing_alternatives_lower_the_tier() -> None:
-    assert score_decision(draft(alternatives=["a"]), POLICY, None).tier is Tier.MEDIUM
-    assert score_decision(draft(alternatives=["a", "b", "c"]), POLICY, None).tier is Tier.LOW
+    brief = EvidenceKind.STATED_IN_DOMAIN_BRIEF
+    assert score_decision(draft(evidence=brief, alternatives=["a"]), POLICY, None).tier is Tier.MEDIUM
+    assert score_decision(draft(evidence=brief, alternatives=["a", "b", "c"]), POLICY, None).tier is Tier.LOW
+
+
+def test_do_nothing_is_not_a_competing_candidate() -> None:
+    brief = EvidenceKind.STATED_IN_DOMAIN_BRIEF
+    noops = ["Leave as is", "do nothing", "No change", "Keep the values unchanged", "none", "Skip the shift",
+             "leave the timestamp as-is"]
+    result = score_decision(draft(DecisionKind.DUPLICATE_POLICY, brief, alternatives=noops), POLICY, None)
+    assert result.tier is Tier.MEDIUM and not any("competing" in r for r in result.reasons)
+    genuine = score_decision(draft(evidence=brief, alternatives=["Leave as is", "treat as interval end"]), POLICY, None)
+    assert any("1 competing" in r for r in genuine.reasons)
+
+
+def test_declared_with_full_coverage_is_high_despite_alternatives() -> None:
+    alts = ["a", "b", "c", "d"]
+    assert score_decision(draft(alternatives=alts), POLICY, 1.0).tier is Tier.HIGH
+    assert score_decision(draft(alternatives=alts), POLICY, None).tier is Tier.HIGH
+    assert score_decision(draft(), POLICY, 0.9).tier is Tier.MEDIUM  # partial coverage still lowers it
 
 
 def test_policy_forces_approval_when_not_declared_but_not_when_declared() -> None:

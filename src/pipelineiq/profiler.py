@@ -42,8 +42,10 @@ DATETIME_FORMATS = (
     "%d-%m-%Y",
     "%d %b %Y",
     "%d %B %Y",
+    *(f"%d{sep}%b{sep}%Y{time}" for sep in ("-", "/", " ") for time in (" %H:%M:%S", " %H:%M", "")
+      if sep != " " or time),  # a bare "%d %b %Y" is already listed above
 )
-_DATE_SHAPE = r"^\d{1,4}[-/]\d{1,2}[-/]\d{1,4}"
+_DATE_SHAPE = r"^(?:\d{1,4}[-/]\d{1,2}[-/]\d{1,4}|\d{1,2}[-/ ][A-Za-z]{3,9}[-/ ]\d{4})"
 # Structural thresholds: measured properties only, never column or file names.
 TIMESTAMP_SHARE = 0.5  # share of parseable values that makes a column timestamp-like
 KEY_TIMESTAMP_MIN_DISTINCT_RATIO = 0.05  # below this a timestamp column is batch-level, not a row key

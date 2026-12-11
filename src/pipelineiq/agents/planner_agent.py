@@ -24,7 +24,7 @@ from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM
 from pipelineiq.profile_inventory import Inventory
 from pipelineiq.profile_signals import detect_signals
 
-from pipelineiq.rulepack import EvidenceKind, RulePack, load_rule_pack, rule_fields
+from pipelineiq.rulepack import DecisionKind, EvidenceKind, FieldRole, RulePack, load_rule_pack, rule_fields
 from pipelineiq.settings import Settings
 from pipelineiq.spec import (
     OP_DECISION_KINDS,
@@ -208,6 +208,60 @@ def _check_evidence(draft: Any, profile: Mapping[str, Any], pack: RulePack, inv:
     return problems
 
 
+_BASIS_WORDS = re.compile(r"\b(start|end|begin|beginning|ending)\b", re.IGNORECASE)
+MAX_BASIS_DISTINCT = 5
+
+
+def _cites(draft: Any, column_id: str, with_value: bool = False) -> bool:
+    refs = [r.strip() for r in draft.evidence_refs]
+    return any(r.startswith(f"value:{column_id}=") for r in refs) or (not with_value and column_id in refs)
+
+
+def _basis_columns(profile: Mapping[str, Any], inv: Inventory, table_id: str) -> list[str]:
+    """Low-cardinality columns whose values name an interval start or end: the data declares its timestamp basis."""
+    found = []
+    for c in inv.columns:
+        if c.table_id != table_id:
+            continue
+        stats = column_stats(profile, inv, c.id) or {}
+        values = [str(v.get("value", "")) for v in stats.get("top_values", [])]
+        if 0 < stats.get("distinct_count", 0) <= MAX_BASIS_DISTINCT and values and all(
+                _BASIS_WORDS.search(v) for v in values):
+            found.append(c.id)
+    return found
+
+
+def _declaration_problems(source: Any, output: PlannerOutput, profile: Mapping[str, Any], pack: RulePack,
+                          inv: Inventory) -> list[str]:
+    """Timestamp and unit columns need a decision; a declaration in the data forces declared_in_data evidence."""
+    problems: list[str] = []
+    where = f"source {source.table_id}"
+    by_kind = lambda kind: [d for d in output.decisions if d.kind is kind]  # noqa: E731
+    basis = _basis_columns(profile, inv, source.table_id)
+    for m in source.mappings:
+        entity, _, name = m.field.partition(".")
+        field = pack.entities.get(entity).fields.get(name) if entity in pack.entities else None
+        if field is None:
+            continue
+        if field.role is FieldRole.UNIT:
+            ok = [d for d in by_kind(DecisionKind.UNIT_HANDLING)
+                  if d.evidence_kind is EvidenceKind.DECLARED_IN_DATA and _cites(d, m.column_id, with_value=True)]
+            if not ok:
+                problems.append(f"{where}: column {m.column_id} declares the unit ({m.field}); add a unit_handling "
+                                f"decision with evidence_kind declared_in_data citing value:{m.column_id}=<a real value>")
+        if field.role is FieldRole.EVENT_TIMESTAMP:
+            cited = [d for d in by_kind(DecisionKind.TIMESTAMP_SEMANTICS) if _cites(d, m.column_id)]
+            if not cited:
+                problems.append(f"{where}: add a timestamp_semantics decision citing {m.column_id} ({m.field}), "
+                                "even when no shift is needed")
+            for b in basis:
+                if cited and not any(d.evidence_kind is EvidenceKind.DECLARED_IN_DATA and _cites(d, b, True)
+                                     for d in cited):
+                    problems.append(f"{where}: column {b} declares the timestamp basis; the timestamp_semantics "
+                                    f"decision for {m.column_id} must be declared_in_data and cite value:{b}=<a real value>")
+    return problems
+
+
 def validate_plan(output: PlannerOutput, profile: Mapping[str, Any], pack: RulePack) -> list[str]:
     """Every deterministic check on a plan; returns the list of problems (empty when valid)."""
     inv = Inventory(profile)
@@ -313,6 +367,10 @@ def validate_plan(output: PlannerOutput, profile: Mapping[str, Any], pack: RuleP
                                     f"expected one of {sorted(k.value for k in kinds)}")
             elif kinds and t.op is not TransformOp.PARSE_DATETIME:
                 problems.append(f"{tw}: decision_id is required")
+
+    for s in output.sources:
+        if s.entity in pack.entities and s.table_id in inv.table_by_id:
+            problems += _declaration_problems(s, output, profile, pack, inv)
 
     bound: set[str] = set()
     for b in output.rule_bindings:

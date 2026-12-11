@@ -15,7 +15,7 @@
 | 3b | Agent definitions as markdown, tool loop with JSON protocol | Done | 112 tests |
 | 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
 | 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
-| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | Built, awaiting first real LLM run | 165 passed, 1 skipped (scripted fake LLM, telecom plan end to end, Postgres approval test). Real run not yet done: user runs `run_planner.py` and reviews decisions BEFORE approving |
+| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | Built, awaiting first real LLM run | 172 passed, 1 skipped after Step 4b fixes (scripted fake LLM, telecom plan end to end, Postgres approval test). Real run not yet done: user runs `run_planner.py` and reviews decisions BEFORE approving |
 | 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Pending | |
 | 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
@@ -40,6 +40,8 @@ Landing copies source files untouched with sha256 and registers them. A determin
 - `confidence.py` tier = min(evidence tier, coverage tier, competing-alternatives tier, undeclared cap for timestamp/unit). Approval needed when tier is in `approval_tiers` or kind is in `always_require_when_not_declared` and not declared in data.
 - Approval flow: `run_planner.py` saves `spec/run_id=<id>/pipeline_spec.json` and opens `approval_request` rows; `approvals.py list|show|approve|reject|change|finalize`; `finalize_spec` (spec_approval.py) writes `pipeline_spec.approved.json` with content hash and approvers only when no required decision is pending/rejected. Re-planning refreshes pending requests, never decided ones.
 - A `change` records the chosen alternative text in the decision; it does NOT rewrite transformations. If a changed choice affects a transformation, re-run the planner.
+
+- Step 4b (after the first real run): profiler detects abbreviated-month dates (`%d-%b-%Y [%H:%M[:%S]]`, also `/` and space separators); planner validation requires a timestamp_semantics decision for every mapped event_timestamp field and a unit_handling decision for every mapped unit field, and forces `declared_in_data` evidence (citing the column id and a real value) when the table has a low-cardinality column naming interval start/end or a unit column; confidence ignores "leave as is / do nothing" alternatives, and a declared_in_data decision with full (or unmeasurable) coverage is always HIGH; several parse formats of one column add up in coverage. `scripts/pipeline/show_spec.py [run_id] [--approved]` prints sources, mappings, transformations, bindings and decisions with names.
 
 ## Known gaps and limitations
 - `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.

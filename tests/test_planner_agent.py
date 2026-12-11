@@ -12,7 +12,7 @@ from pipelineiq.credentials import LLMCredentials
 from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM
 from pipelineiq.llm import LLMClient
 from pipelineiq.profile_inventory import Inventory
-from pipelineiq.rulepack import Convention, load_rule_pack
+from pipelineiq.rulepack import Convention, FieldRole, load_rule_pack
 from pipelineiq.spec import PlannerOutput
 
 CREDS = LLMCredentials(endpoint="https://e", api_key="k", model="gpt-6-luna")
@@ -270,3 +270,44 @@ def test_build_spec_resolves_inventory(setup) -> None:
     profile, pack, _, _ = setup
     spec = build_spec(PlannerOutput.model_validate(plan()), "run_t", pack, profile)
     assert spec.rule_pack == "telecom_min" and Inventory(profile).column_id("calls.csv", "data", "call_start") == "C003"
+
+
+def test_every_mapped_timestamp_needs_a_timestamp_semantics_decision(setup) -> None:
+    def mutate(p):
+        p["decisions"][1]["kind"] = "field_mapping"
+    assert "add a timestamp_semantics decision citing C003" in problems(setup, mutate)
+
+
+def test_declared_unit_column_forces_declared_in_data_evidence(setup) -> None:
+    profile, pack, _, _ = setup
+    unit_pack = pack.model_copy(deep=True)
+    unit_pack.entities["call_record"].fields["duration_unit"] = unit_pack.entities["call_record"].fields[
+        "duration_sec"].model_copy(update={"role": FieldRole.UNIT})
+
+    def with_unit(evidence_kind, refs):
+        def mutate(p):
+            src = p["sources"][0]
+            src["mappings"].append({"column_id": "C001", "field": "call_record.duration_unit"})
+            p["decisions"].append({"id": "D04", "kind": "unit_handling", "summary": "unit", "chosen": "seconds",
+                                   "evidence_kind": evidence_kind, "evidence_refs": refs})
+        return PlannerOutput.model_validate(plan(mutate))
+
+    wrong = validate_plan(with_unit("inferred", ["C001"]), profile, unit_pack)
+    assert any("C001 declares the unit" in x and "declared_in_data" in x for x in wrong)
+    assert validate_plan(with_unit("declared_in_data", ["C001", "value:C001=C001"]), profile, unit_pack) == []
+
+
+def test_declared_timestamp_basis_column_forces_declared_in_data(setup) -> None:
+    profile, pack, _, _ = setup
+    profile = copy.deepcopy(profile)
+    basis = profile["files"][0]["tables"]["data"]["columns"]["exported_at"]
+    basis.update(distinct_count=1, top_values=[{"value": "interval start", "count": 24}])
+
+    def decision(kind, refs):
+        def mutate(p):
+            p["decisions"][1].update(evidence_kind=kind, evidence_refs=refs)
+        return PlannerOutput.model_validate(plan(mutate))
+
+    bad = validate_plan(decision("inferred", ["C003"]), profile, pack)
+    assert any("C005 declares the timestamp basis" in x for x in bad)
+    assert validate_plan(decision("declared_in_data", ["C003", "value:C005=interval start"]), profile, pack) == []

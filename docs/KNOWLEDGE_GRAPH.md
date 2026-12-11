@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 87, edges: 87.
+Updated: 2026-12-11. Nodes: 88, edges: 88.
 
 ```mermaid
 flowchart LR
@@ -269,6 +269,7 @@ Dashed boxes are pending (not built yet).
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
 | S_RUN_PLANNER | scripts/pipeline/run_planner.py |  |  |
 | S_APPROVALS | scripts/pipeline/approvals.py (list show approve reject change finalize) |  |  |
+| S_SHOW_SPEC | scripts/pipeline/show_spec.py (compact spec view) |  |  |
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |
 | S_RENDER_KG | scripts/dev/render_knowledge_graph.py |  |  |

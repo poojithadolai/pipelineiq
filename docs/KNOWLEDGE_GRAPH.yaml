@@ -78,6 +78,7 @@ nodes:
   - {id: S_RUN_PROFILER, type: script, name: scripts/pipeline/run_profiler_agent.py}
   - {id: S_RUN_PLANNER, type: script, name: scripts/pipeline/run_planner.py}
   - {id: S_APPROVALS, type: script, name: scripts/pipeline/approvals.py (list show approve reject change finalize)}
+  - {id: S_SHOW_SPEC, type: script, name: scripts/pipeline/show_spec.py (compact spec view)}
   - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
   - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
   - {id: S_RENDER_KG, type: script, name: scripts/dev/render_knowledge_graph.py}
@@ -180,6 +181,7 @@ edges:
   - {from: S_LAND_PROFILE, to: C_LANDING, rel: runs}
   - {from: S_RUN_PROFILER, to: A_PROFILER, rel: runs}
   - {from: S_RUN_PLANNER, to: A_PLANNER, rel: runs}
+  - {from: S_SHOW_SPEC, to: D_SPEC_JSON, rel: reads}
   - {from: S_APPROVALS, to: C_SPEC_APPROVAL, rel: runs}
   - {from: C_SPEC_APPROVAL, to: T_APPROVAL, rel: reads_and_decides}
   - {from: C_SPEC_APPROVAL, to: D_SPEC_JSON, rel: finalizes_to_approved}
