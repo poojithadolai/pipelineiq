@@ -186,3 +186,11 @@ def decide_approval(
     if not rows:
         raise ValueError(f"approval request {approval_id} does not exist or is already decided")
     return rows[0]
+
+
+def withdraw_pending_approval(dsn: str, run_id: str, decision_id: str) -> bool:
+    """Delete a still-pending request (its decision no longer needs a human); decided requests are history."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM approval_request WHERE run_id = %s AND decision_id = %s AND status = 'pending'",
+                    (run_id, decision_id))
+        return cur.rowcount > 0

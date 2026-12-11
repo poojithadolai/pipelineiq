@@ -573,6 +573,11 @@ def run_planner_agent(
         approvals[d.id] = llm.ops.create_approval_request(
             llm.dsn, run_id, d.id, d.summary, d.evidence_refs + d.reasons,
             {"chosen": d.chosen, "tier": d.tier.value, "kind": d.kind.value}, d.alternatives)
+    auto = [d for d in spec.decisions if not d.approval_required]
+    if auto:
+        llm.ops.log_agent_action(
+            llm.dsn, run_id, PlannerAgent.definition, "auto_accepted_decisions",
+            {"decisions": {d.id: d.reasons[-1] for d in auto}}, "ok")
     llm.ops.log_agent_action(
         llm.dsn, run_id, PlannerAgent.definition, "save_spec",
         {"path": str(path), "decisions": len(spec.decisions), "approvals": len(approvals),

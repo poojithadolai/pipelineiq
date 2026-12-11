@@ -90,6 +90,9 @@ class LogicalField(_Model):
     role: FieldRole
     type: FieldType = FieldType.STRING
     description: str = ""
+    # A timestamp that labels an interval (its start or end) rather than an instant. Approval policy for
+    # interval_only_kinds decisions applies to these fields only.
+    interval: bool = False
     optional: bool = False  # a source may lack it; code then marks the field absent without agent action
 
 
@@ -104,10 +107,44 @@ class Convention(_Model):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class FlagCondition(StrEnum):
+    """When a FLAG reason code is attached to a record. One definition, enforced by the Silver tests."""
+
+    SOURCE_NAME_MAPPED = "source_name_mapped"
+    CONVERSION_APPLIED = "conversion_applied"
+    NON_DEFAULT_DATE_FORMAT = "non_default_date_format"
+    MASKING_CHANGED_VALUE = "masking_changed_value"
+
+
+FLAG_SEMANTICS: dict[FlagCondition, str] = {
+    FlagCondition.SOURCE_NAME_MAPPED: "the record's source field names were mapped from an alternate (drifted) name: "
+                                      "the value was read from the alternate column of a rename_variant",
+    FlagCondition.CONVERSION_APPLIED: "a unit conversion was actually applied to this record's value (the record's unit "
+                                      "differed from the target unit); never merely because a conversion is allowed",
+    FlagCondition.NON_DEFAULT_DATE_FORMAT: "a text date was parsed with a format other than the column's default "
+                                           "(most frequent) format for this record",
+    FlagCondition.MASKING_CHANGED_VALUE: "deterministic masking CHANGED a value of this record (masked value differs from "
+                                         "the raw value) in a column whose role is listed in flag_roles; not merely because "
+                                         "the column is sensitive",
+}
+
+
 class ReasonCode(_Model):
     code: str
     action: Action
     description: str
+    flag_condition: FlagCondition | None = None  # required for FLAG codes
+    flag_roles: list[FieldRole] = Field(default_factory=list)  # masking_changed_value: roles the flag is raised for
+
+    @model_validator(mode="after")
+    def _flag_fields(self) -> ReasonCode:
+        if self.action is Action.FLAG and self.flag_condition is None:
+            raise ValueError(f"FLAG reason code {self.code} needs a flag_condition")
+        if self.action is Action.QUARANTINE and (self.flag_condition or self.flag_roles):
+            raise ValueError(f"QUARANTINE reason code {self.code} must not declare flag_condition or flag_roles")
+        if self.flag_roles and self.flag_condition is not FlagCondition.MASKING_CHANGED_VALUE:
+            raise ValueError(f"{self.code}: flag_roles only applies to masking_changed_value")
+        return self
 
 
 class _Rule(_Model):
@@ -231,6 +268,9 @@ class ApprovalPolicy(_Model):
     undeclared_max_tier: Tier = Tier.MEDIUM
     approval_tiers: list[Tier] = Field(default_factory=lambda: [Tier.LOW])
     always_require_when_not_declared: list[DecisionKind] = Field(default_factory=list)
+    # Decision kinds whose approval policy applies only to fields marked ``interval: true`` in the pack; the same
+    # decisions on other (point-in-time) fields are auto-accepted and logged.
+    interval_only_kinds: list[DecisionKind] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _ordered(self) -> ApprovalPolicy:
@@ -271,6 +311,9 @@ class RulePack(_Model):
     rules: list[Rule] = Field(default_factory=list)
     aggregates: list[AggregateDefinition] = Field(default_factory=list)
     approval_policy: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
+    # Quarantine reason codes, highest precedence first. A record failing several rules gets the first code listed that
+    # fired as its primary reason. Codes not listed follow in definition order.
+    quarantine_precedence: list[str] = Field(default_factory=list)
     default_unit: str | None = None  # measurement unit assumed for sources without a unit column
     domain_brief: str = ""
     source_text: str = Field(default="", exclude=True)
@@ -283,6 +326,11 @@ class RulePack(_Model):
             if isinstance(value, int) and value > 0:
                 return value
         return None
+
+    def precedence(self) -> list[str]:
+        """Every QUARANTINE reason code, highest precedence first."""
+        quarantine = [rc.code for rc in self.reason_codes if rc.action is Action.QUARANTINE]
+        return [*self.quarantine_precedence, *(c for c in quarantine if c not in self.quarantine_precedence)]
 
     def rule(self, rule_id: str) -> Any | None:
         return next((r for r in self.rules if r.id == rule_id), None)
@@ -299,6 +347,12 @@ class RulePack(_Model):
         codes = [rc.code for rc in self.reason_codes]
         if len(set(codes)) != len(codes):
             errors.append("duplicate reason code definitions")
+        for code in self.quarantine_precedence:
+            rc = self.reason_code(code)
+            if rc is None or rc.action is not Action.QUARANTINE:
+                errors.append(f"quarantine_precedence: {code!r} is not a QUARANTINE reason code")
+        if len(set(self.quarantine_precedence)) != len(self.quarantine_precedence):
+            errors.append("quarantine_precedence lists a code twice")
         rule_ids = [r.id for r in self.rules]
         if len(set(rule_ids)) != len(rule_ids):
             errors.append("duplicate rule ids")

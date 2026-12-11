@@ -238,12 +238,13 @@ def test_old_observations_are_shortened_and_recent_ones_kept() -> None:
 
 
 def test_loop_sends_compacted_history_and_reports_progress(make_agent) -> None:
-    replies = [tool("echo", text="y" * 2000) for _ in range(6)] + [final(5)]
+    filler = ("reading 42 kWh ok; " * 120)[:2000]  # realistic text: a run of one letter is mistaken for a name by the NER
+    replies = [tool("echo", text=filler) for _ in range(6)] + [final(5)]
     agent, fake, _ = make_agent(*replies, max_steps=10)
     events: list[dict[str, Any]] = []
     agent.on_step = events.append
     agent.run({})
     last = fake.calls[-1]["input"]
-    assert last.count("older observation shortened") == 2 and last.count("Observation (echo): " + "y" * 2000) == 4
+    assert last.count("older observation shortened") == 2 and last.count("Observation (echo): " + filler) == 4
     assert [e["step"] for e in events] == list(range(1, 8)) and events[0]["tool"] == "echo"
     assert events[-1]["total_tokens"] == 70

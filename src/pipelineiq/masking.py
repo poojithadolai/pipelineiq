@@ -173,6 +173,23 @@ def _build_analyzer(entities: Iterable[str], known: Mapping[str, list[str]]) -> 
     return AnalyzerEngine(registry=registry, nlp_engine=nlp_engine, supported_languages=["en"])
 
 
+def _trim_placeholders(results: list[Any], text: str, keep: re.Pattern[str]) -> list[Any]:
+    """Cut every placeholder out of the detected spans; spans left empty are dropped."""
+    spans = [m.span() for m in keep.finditer(text)]
+    trimmed: list[Any] = []
+    for r in results:
+        start, end = r.start, r.end
+        for a, b in spans:
+            if a <= start < b:
+                start = b
+            if a < end <= b:
+                end = a
+        if start < end and text[start:end].strip():
+            r.start, r.end = start, end
+            trimmed.append(r)
+    return trimmed
+
+
 class MaskingGate:
     """Detects and replaces PII in text, values and table samples."""
 
@@ -196,13 +213,19 @@ class MaskingGate:
         """True when the policy marks ``column`` as sensitive."""
         return self.policy.rule_for(column) is not None
 
-    def mask_text(self, text: str | None) -> MaskResult:
-        """Replace every detected entity in ``text`` by ``<ENTITY>``."""
+    def mask_text(self, text: str | None, keep: re.Pattern[str] | None = None) -> MaskResult:
+        """Replace every detected entity in ``text`` by ``<ENTITY>``.
+
+        ``keep`` matches platform placeholders (never data): a detection that covers only placeholders is dropped,
+        and one that mixes a placeholder with other text is trimmed so the other text is still masked.
+        """
         if text is None or not text.strip():
             return MaskResult(text)
         results = self._analyzer.analyze(
             text=text, language="en", entities=list(self.entities), score_threshold=MIN_SCORE
         )
+        if keep is not None:
+            results = _trim_placeholders(results, text, keep)
         accepted: list[Any] = []
         for r in sorted(results, key=lambda r: (_is_statistical(r), -(r.end - r.start), -r.score, r.start)):
             if all(r.end <= a.start or r.start >= a.end for a in accepted):

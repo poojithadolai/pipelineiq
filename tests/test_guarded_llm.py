@@ -104,3 +104,28 @@ def test_trusted_static_blocks_bypass_masking_and_are_flagged_in_the_audit_log(t
     llm.complete("Data: Ann Lee called.", "planner", trusted_static=[brief])  # block absent: nothing trusted
     assert ops.trusted_flags == [True, False] and "Ann Lee" not in fake.calls[1]["input"]
     llm.mask("Ann Lee", trusted_static=[""])  # blank blocks are ignored
+
+
+def test_placeholders_that_the_gate_mangles_are_retried_with_another_style(telecom_gate) -> None:
+    """The NER may mistake an IDENT0007-style placeholder for a name; identifiers must still survive."""
+    from types import SimpleNamespace
+
+    calls: list[str] = []
+
+    class MangleFirstStyle:
+        def mask_text(self, text, keep=None):
+            calls.append(text)
+            import re
+            out = re.sub(r"IDENT\d{4}", "<PERSON>", text) if "IDENT" in text else text
+            return SimpleNamespace(text=out, entity_counts={})
+
+    llm = GuardedLLM(SimpleNamespace(total_tokens=0, model="m", complete=lambda *a, **k: "ok"), MangleFirstStyle(), "r", "d", FakeOps())
+    masked, _ = llm.mask("# Signals and Relationships", ["Signals", "Relationships"])
+    assert masked == "# Signals and Relationships" and len(calls) == 2 and "QXZ" in calls[1]
+
+
+def test_masking_is_deterministic_across_hash_seeds(telecom_gate) -> None:
+    llm = GuardedLLM(SimpleNamespace(total_tokens=0, model="m", complete=lambda *a, **k: "ok"), telecom_gate, "r", "d", FakeOps())
+    names = {"Signals", "Relationships", "Transcript", "Goal", "Next", "Domain", "Pack", "Column", "Optional"}
+    outputs = {llm.mask("# Signals\n# Relationships\n# Transcript\n# Goal\n# Next\n# Domain brief", names)[0] for _ in range(5)}
+    assert len(outputs) == 1 and "<PERSON>" not in outputs.pop()

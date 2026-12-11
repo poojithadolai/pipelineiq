@@ -39,6 +39,25 @@ OP_DECISION_KINDS: dict[TransformOp, set[DecisionKind]] = {
 }
 
 
+# Order in which generated Silver code applies transformations to a record; rule evaluation comes last, on canonical
+# values (range rules see converted values).
+STAGE_ORDER: tuple[tuple[str, tuple[TransformOp, ...]], ...] = (
+    ("rename / schema map", (TransformOp.RENAME_VARIANT,)),
+    ("trim and cast", (TransformOp.TRIM, TransformOp.CAST_NUMBER)),
+    ("unit conversion", (TransformOp.UNIT_CONVERT,)),
+    ("timestamp parse and shift", (TransformOp.PARSE_DATETIME, TransformOp.SHIFT_INTERVAL)),
+    ("flag", (TransformOp.FLAG,)),
+)
+ORDER_OF_OPERATIONS = (
+    "1 rename/schema map -> 2 trim/cast -> 3 unit conversion -> 4 timestamp parse/shift -> 5 rule evaluation "
+    "(on canonical, converted values)"
+)
+
+
+def stage_of(op: TransformOp) -> int:
+    return next(i for i, (_, ops) in enumerate(STAGE_ORDER) if op in ops)
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -200,3 +219,22 @@ def resolve_spec(spec: PipelineSpec, inventory: Inventory) -> dict[str, Any]:
             for field, ids in binding["columns"].items()
         }
     return doc
+
+
+def plan_from_document(doc: Mapping[str, Any]) -> PlannerOutput:
+    """Rebuild the planner's answer from a saved spec document (resolved names and computed fields are ignored)."""
+
+    def keep(model: type[BaseModel], data: Mapping[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in data.items() if k in model.model_fields}
+
+    sources = [
+        {**keep(SourceSpec, s),
+         "mappings": [keep(ColumnMapping, m) for m in s["mappings"]],
+         "transformations": [keep(Transformation, t) for t in s["transformations"]]}
+        for s in doc["sources"]
+    ]
+    return PlannerOutput.model_validate({
+        "sources": sources,
+        "rule_bindings": [keep(RuleBinding, b) for b in doc["rule_bindings"]],
+        "decisions": [keep(DecisionDraft, d) for d in doc["decisions"]],
+    })

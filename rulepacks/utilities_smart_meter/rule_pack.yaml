@@ -12,14 +12,14 @@ entities:
     description: Half-hourly energy consumption reading for one meter.
     fields:
       meter_id: {role: reference_key, type: string, description: Meter that produced the reading.}
-      interval_start: {role: event_timestamp, type: timestamp, description: "Start of the half-hour interval, UTC."}
+      interval_start: {role: event_timestamp, type: timestamp, interval: true, description: "Start of the half-hour interval, UTC."}
       energy_kwh: {role: measurement, type: number, description: "Energy consumed in the interval, kWh."}
       declared_unit: {role: unit, type: string, optional: true, description: "Unit declared by the source: kWh or Wh."}
   voltage_reading:
     description: Half-hourly voltage reading for one meter.
     fields:
       meter_id: {role: reference_key, type: string}
-      interval_start: {role: event_timestamp, type: timestamp}
+      interval_start: {role: event_timestamp, type: timestamp, interval: true}
       voltage_v: {role: measurement, type: number, description: Voltage in volts.}
   meter_event:
     description: Operational event reported by a meter or gateway (outage, restore, replacement, tamper).
@@ -108,10 +108,25 @@ reason_codes:
   - {code: INVALID_TARIFF_CODE, action: QUARANTINE, description: Tariff code does not exist in the tariff master.}
   - {code: UNKNOWN_CUSTOMER, action: QUARANTINE, description: Customer does not exist in the customer master.}
   - {code: REGISTER_DECREASE, action: QUARANTINE, description: Cumulative register reading decreased for a meter.}
-  - {code: UNIT_CONVERTED, action: FLAG, description: Value converted from Wh to kWh.}
-  - {code: SCHEMA_MAPPED, action: FLAG, description: Drifted source field names mapped to the canonical fields.}
-  - {code: DATE_PARSED, action: FLAG, description: Text date parsed into a timestamp.}
-  - {code: PII_MASKED, action: FLAG, description: Personal data found in free text and masked.}
+  - {code: UNIT_CONVERTED, action: FLAG, flag_condition: conversion_applied, description: Value converted from Wh to kWh.}
+  - {code: SCHEMA_MAPPED, action: FLAG, flag_condition: source_name_mapped, description: Drifted source field names mapped to the canonical fields.}
+  - {code: DATE_PARSED, action: FLAG, flag_condition: non_default_date_format, description: Text date parsed into a timestamp.}
+  - {code: PII_MASKED, action: FLAG, flag_condition: masking_changed_value, flag_roles: [free_text], description: Personal data found in free text and masked.}
+
+# Highest precedence first: structurally unusable records, then value validity, then references, then duplicates.
+quarantine_precedence:
+  - BAD_TIMESTAMP
+  - MISSING_VALUE
+  - NEG_CONSUMPTION
+  - OUTLIER_SPIKE
+  - VOLTAGE_OUT_OF_RANGE
+  - ORPHAN_METER
+  - RETIRED_METER_READING
+  - UNKNOWN_CUSTOMER
+  - INVALID_TARIFF_CODE
+  - REGISTER_DECREASE
+  - DUP_CONFLICT
+  - DUP_EXACT
 
 rules:
   - {id: energy_present, type: not_null, entity: meter_reading, field: energy_kwh, reason_code: MISSING_VALUE}
@@ -122,8 +137,8 @@ rules:
   - {id: voltage_range, type: range, entity: voltage_reading, field: voltage_v, min: 180.0, max: 280.0, reason_code: VOLTAGE_OUT_OF_RANGE}
   - {id: voltage_timestamp_valid, type: not_null, entity: voltage_reading, field: interval_start, reason_code: BAD_TIMESTAMP}
   - {id: manual_read_date_valid, type: not_null, entity: manual_read, field: read_date, reason_code: BAD_TIMESTAMP}
-  - {id: reading_duplicate_exact, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: keep_first, reason_code: DUP_EXACT}
-  - {id: reading_duplicate_conflict, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: quarantine_all_on_conflict, reason_code: DUP_CONFLICT}
+  - {id: reading_duplicate_exact, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: keep_first, reason_code: DUP_EXACT, description: "Records with the same key and identical canonical values: the first by source and locator order is kept, later copies fire."}
+  - {id: reading_duplicate_conflict, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: quarantine_all_on_conflict, reason_code: DUP_CONFLICT, description: "Records with the same key but different canonical values: every copy fires."}
   - id: reading_meter_registered
     type: reference
     entity: meter_reading
@@ -209,3 +224,5 @@ approval_policy:
   approval_tiers: [LOW]
   # A human must confirm these when the data itself does not declare the choice.
   always_require_when_not_declared: [timestamp_semantics, unit_handling]
+  # Point-in-time fields (event instants, install and effective dates) need no timestamp approval.
+  interval_only_kinds: [timestamp_semantics]

@@ -51,6 +51,13 @@ class FakeOps:
         }
         return new_id
 
+    def withdraw_pending_approval(self, dsn: str, run_id: str, decision_id: str) -> bool:
+        for key, row in list(self.approvals.items()):
+            if row["run_id"] == run_id and row["decision_id"] == decision_id and row["status"] == "pending":
+                del self.approvals[key]
+                return True
+        return False
+
     def list_approval_requests(self, dsn: str, run_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         return [r for r in self.approvals.values()
                 if (run_id is None or r["run_id"] == run_id) and (status is None or r["status"] == status)]

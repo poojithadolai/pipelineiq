@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 102, edges: 117.
+Updated: 2026-12-11. Nodes: 104, edges: 121.
 
 ```mermaid
 flowchart LR
@@ -37,6 +37,7 @@ flowchart LR
     C_CODEGEN_REGISTRY["codegen/registry.py  generated code store"]
     C_STATIC_CHECK["codegen/static_check.py  AST reviewer"]
     C_BRONZE["codegen/bronze.py  run_bronze"]
+    C_RESCORE["rescore.py  rescore saved spec decisions without the LLM"]
     C_SANDBOX["codegen/sandbox.py  subprocess runner"]
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
@@ -177,6 +178,9 @@ flowchart LR
   C_BRONZE -->|writes| D_BRONZE_RECON
   C_BRONZE -->|implements| L_BRONZE
   L_BRONZE -->|feeds_only_when_reconciled| L_SILVER
+  C_RESCORE -->|rescores_with| C_CONFIDENCE
+  C_RESCORE -->|withdraws_pending_and_opens_| T_APPROVAL
+  CFG_PACK_UTIL -->|supplies_interval_scope_and_| C_CONFIDENCE
   style L_SILVER stroke-dasharray: 5 5
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
@@ -239,6 +243,7 @@ Dashed boxes are pending (not built yet).
 | C_CODEGEN_REGISTRY | codegen/registry.py (generated code store | done | src/pipelineiq/codegen/registry.py |
 | C_STATIC_CHECK | codegen/static_check.py (AST reviewer) | done | src/pipelineiq/codegen/static_check.py |
 | C_BRONZE | codegen/bronze.py (run_bronze | done | src/pipelineiq/codegen/bronze.py |
+| C_RESCORE | rescore.py (rescore saved spec decisions without the LLM) | done | src/pipelineiq/rescore.py |
 | C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
@@ -306,6 +311,7 @@ Dashed boxes are pending (not built yet).
 | S_APPROVALS | scripts/pipeline/approvals.py (list show approve reject change finalize) |  |  |
 | S_RUN_THROUGH_PLAN | scripts/pipeline/run_through_plan.py (landing |  |  |
 | S_RUN_BRONZE | scripts/pipeline/run_bronze.py (approved spec -> Bronze |  |  |
+| S_RESCORE | scripts/pipeline/rescore_spec.py (re-derive approvals after a policy change |  |  |
 | S_SHOW_SPEC | scripts/pipeline/show_spec.py (compact spec view) |  |  |
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |

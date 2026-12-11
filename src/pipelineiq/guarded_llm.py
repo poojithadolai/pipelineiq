@@ -20,8 +20,10 @@ from pipelineiq.llm import LLMError, extract_json_object
 from pipelineiq.masking import MaskResult
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
-_TOKEN_RE = re.compile(r"IDENT\d{4}")
+TOKEN_PREFIXES = ("IDENT", "QXZ", "ZZID")  # placeholder styles tried in turn; the NER may mistake one for a name
+_TOKEN_RE = re.compile(r"(?:IDENT|QXZ|ZZID)\d{4}")
 _TRUSTED_RE = re.compile(r"TRUSTEDBLOCK\d{4}")
+_KEEP_RE = re.compile(r"(?:IDENT|QXZ|ZZID|TRUSTEDBLOCK)\d{4}")  # platform placeholders: never data
 MAX_ERROR_CHARS = 2000
 
 
@@ -84,11 +86,11 @@ class GuardedLLM:
         self.tokens_by_agent: Counter[str] = Counter()
 
     @staticmethod
-    def _protect(text: str, identifiers: Iterable[str]) -> tuple[str, dict[str, str]]:
-        ordered = sorted({i for i in identifiers if i}, key=len, reverse=True)
+    def _protect(text: str, identifiers: Iterable[str], prefix: str = "IDENT") -> tuple[str, dict[str, str]]:
+        ordered = sorted({i for i in identifiers if i}, key=lambda name: (-len(name), name))  # deterministic
         if not ordered:
             return text, {}
-        tokens = {name: f"IDENT{n:04d}" for n, name in enumerate(ordered)}
+        tokens = {name: f"{prefix}{n:04d}" for n, name in enumerate(ordered)}
         pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in ordered) + r")(?!\w)")
         protected = pattern.sub(lambda m: tokens[m.group(0)], text)
         return protected, {token: name for name, token in tokens.items()}
@@ -113,8 +115,13 @@ class GuardedLLM:
         and are never data. Returns the masked text and entity counts.
         """
         text, kept = self._set_aside(text, trusted_static)
-        protected, restore = self._protect(text, identifiers)
-        result = self.gate.mask_text(protected)
+        identifiers = list(identifiers)
+        for prefix in TOKEN_PREFIXES:
+            protected, restore = self._protect(text, identifiers, prefix)
+            result = self.gate.mask_text(protected, keep=_KEEP_RE)
+            lost = [t for t in (*restore, *kept) if t in protected and t not in (result.text or "")]
+            if not lost:  # every placeholder survived the gate; otherwise retry with another placeholder style
+                break
         masked = _TOKEN_RE.sub(lambda m: restore.get(m.group(0), m.group(0)), result.text or "")
         masked = _TRUSTED_RE.sub(lambda m: kept.get(m.group(0), m.group(0)), masked)
         return masked, dict(result.entity_counts)

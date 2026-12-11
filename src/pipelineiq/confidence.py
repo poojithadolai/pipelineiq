@@ -122,12 +122,44 @@ def score_decision(draft: DecisionDraft, policy: ApprovalPolicy, coverage: float
     return Confidence(tier, coverage, tier in policy.approval_tiers or forced, reasons)
 
 
+_COLUMN_REF = re.compile(r"^(?:value:)?(C\d+)(?:=|$)")
+
+
+def cited_columns(draft: DecisionDraft) -> set[str]:
+    return {m.group(1) for ref in draft.evidence_refs if (m := _COLUMN_REF.match(ref.strip()))}
+
+
+def targets_interval_timestamp(draft: DecisionDraft, output: PlannerOutput, pack: RulePack) -> bool:
+    """True when a cited column feeds a pack field marked ``interval`` or carries a shift_interval transformation."""
+    cited = cited_columns(draft)
+    for source in output.sources:
+        if source.entity not in pack.entities:
+            continue
+        for m in source.mappings:
+            entity, _, name = m.field.partition(".")
+            field = pack.entities[entity].fields.get(name)
+            if m.column_id in cited and field is not None and field.interval:
+                return True
+        if any(t.op is TransformOp.SHIFT_INTERVAL and t.column_id in cited for t in source.transformations):
+            return True
+    return False
+
+
+def apply_scope(conf: Confidence, draft: DecisionDraft, output: PlannerOutput, pack: RulePack) -> Confidence:
+    """Policy scope: decisions of ``interval_only_kinds`` need a human only for interval timestamps."""
+    if draft.kind in pack.approval_policy.interval_only_kinds and not targets_interval_timestamp(draft, output, pack):
+        reasons = [*conf.reasons, f"{draft.kind.value} on a point-in-time field: policy applies to interval timestamps only; auto-accepted"]
+        return Confidence(conf.tier, conf.coverage, False, reasons)
+    return conf
+
+
 def score_plan(
     output: PlannerOutput, pack: RulePack, profile: Mapping[str, Any], inventory: Inventory
 ) -> list[Decision]:
     decisions = []
     for draft in output.decisions:
         conf = score_decision(draft, pack.approval_policy, decision_coverage(draft, output, profile, inventory))
+        conf = apply_scope(conf, draft, output, pack)
         decisions.append(Decision(
             **draft.model_dump(), tier=conf.tier, coverage=conf.coverage, approval_required=conf.approval_required,
             reasons=conf.reasons,

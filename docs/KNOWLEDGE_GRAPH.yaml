@@ -43,6 +43,7 @@ nodes:
   - {id: C_CODEGEN_REGISTRY, type: component, name: codegen/registry.py (generated code store, fingerprint reuse), path: src/pipelineiq/codegen/registry.py, status: done}
   - {id: C_STATIC_CHECK, type: component, name: codegen/static_check.py (AST reviewer), path: src/pipelineiq/codegen/static_check.py, status: done}
   - {id: C_BRONZE, type: component, name: codegen/bronze.py (run_bronze, load_approved_spec, reconcile), path: src/pipelineiq/codegen/bronze.py, status: done}
+  - {id: C_RESCORE, type: component, name: rescore.py (rescore saved spec decisions without the LLM), path: src/pipelineiq/rescore.py, status: done}
   - {id: C_SANDBOX, type: component, name: codegen/sandbox.py (subprocess runner), path: src/pipelineiq/codegen/sandbox.py, status: done}
   - {id: C_LANDED_FACTS, type: component, name: codegen/landed.py (landed facts and oracle Bronze from the deterministic readers), path: src/pipelineiq/codegen/landed.py, status: done}
   - {id: C_BRONZE_LOOP, type: component, name: codegen/bronze_loop.py (generate-test-heal per table), path: src/pipelineiq/codegen/bronze_loop.py, status: done}
@@ -90,6 +91,7 @@ nodes:
   - {id: S_APPROVALS, type: script, name: scripts/pipeline/approvals.py (list show approve reject change finalize)}
   - {id: S_RUN_THROUGH_PLAN, type: script, name: scripts/pipeline/run_through_plan.py (landing, profile, Profiler, Planner for a new run)}
   - {id: S_RUN_BRONZE, type: script, name: scripts/pipeline/run_bronze.py (approved spec -> Bronze, reconciliation)}
+  - {id: S_RESCORE, type: script, name: scripts/pipeline/rescore_spec.py (re-derive approvals after a policy change, no LLM)}
   - {id: S_SHOW_SPEC, type: script, name: scripts/pipeline/show_spec.py (compact spec view)}
   - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
   - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
@@ -230,6 +232,10 @@ edges:
   - {from: C_BRONZE, to: L_BRONZE, rel: implements}
   - {from: S_RUN_BRONZE, to: C_BRONZE, rel: runs}
   - {from: L_BRONZE, to: L_SILVER, rel: feeds_only_when_reconciled}
+  - {from: S_RESCORE, to: C_RESCORE, rel: runs}
+  - {from: C_RESCORE, to: C_CONFIDENCE, rel: rescores_with}
+  - {from: C_RESCORE, to: T_APPROVAL, rel: withdraws_pending_and_opens_required}
+  - {from: CFG_PACK_UTIL, to: C_CONFIDENCE, rel: supplies_interval_scope_and_flag_semantics}
   - {from: STEP_1, to: STEP_2, rel: next}
   - {from: STEP_2, to: STEP_3, rel: next}
   - {from: STEP_3, to: STEP_4, rel: next}
