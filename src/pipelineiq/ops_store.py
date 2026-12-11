@@ -86,16 +86,17 @@ def register_file(
 
 
 def log_prompt(
-    dsn: str, run_id: str, agent: str, prompt_masked: str, masked_entity_counts: Mapping[str, int]
+    dsn: str, run_id: str, agent: str, prompt_masked: str, masked_entity_counts: Mapping[str, int],
+    trusted_static: bool = False,
 ) -> int:
-    """Audit a masked prompt; returns the log id."""
+    """Audit a masked prompt; returns the log id. ``trusted_static`` flags prompts with unmasked pack text."""
     with connect(dsn) as conn, conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO prompt_audit_log (run_id, agent, prompt_masked, masked_entity_counts)
-            VALUES (%s, %s, %s, %s) RETURNING id
+            INSERT INTO prompt_audit_log (run_id, agent, prompt_masked, masked_entity_counts, trusted_static)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
             """,
-            (run_id, agent, prompt_masked, Json(dict(masked_entity_counts))),
+            (run_id, agent, prompt_masked, Json(dict(masked_entity_counts)), trusted_static),
         )
         return int(cur.fetchone()[0])
 

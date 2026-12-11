@@ -21,6 +21,7 @@ from pipelineiq.masking import MaskResult
 
 OutputT = TypeVar("OutputT", bound=BaseModel)
 _TOKEN_RE = re.compile(r"IDENT\d{4}")
+_TRUSTED_RE = re.compile(r"TRUSTEDBLOCK\d{4}")
 MAX_ERROR_CHARS = 2000
 
 
@@ -92,11 +93,30 @@ class GuardedLLM:
         protected = pattern.sub(lambda m: tokens[m.group(0)], text)
         return protected, {token: name for name, token in tokens.items()}
 
-    def mask(self, text: str, identifiers: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
-        """Mask ``text`` while keeping ``identifiers`` intact; returns masked text and entity counts."""
+    @staticmethod
+    def _set_aside(text: str, trusted: Iterable[str]) -> tuple[str, dict[str, str]]:
+        """Swap each trusted static block present in ``text`` for a placeholder the masking gate leaves alone."""
+        blocks = sorted({b for b in trusted if b and b.strip() and b in text}, key=len, reverse=True)
+        restore: dict[str, str] = {}
+        for n, block in enumerate(blocks):
+            token = f"TRUSTEDBLOCK{n:04d}"
+            text = text.replace(block, token)
+            restore[token] = block
+        return text, restore
+
+    def mask(
+        self, text: str, identifiers: Iterable[str] = (), trusted_static: Iterable[str] = ()
+    ) -> tuple[str, dict[str, int]]:
+        """Mask ``text`` while keeping ``identifiers`` and trusted static blocks intact.
+
+        Trusted static blocks are pack-authored text (domain brief, rule pack summary): they bypass masking
+        and are never data. Returns the masked text and entity counts.
+        """
+        text, kept = self._set_aside(text, trusted_static)
         protected, restore = self._protect(text, identifiers)
         result = self.gate.mask_text(protected)
         masked = _TOKEN_RE.sub(lambda m: restore.get(m.group(0), m.group(0)), result.text or "")
+        masked = _TRUSTED_RE.sub(lambda m: kept.get(m.group(0), m.group(0)), masked)
         return masked, dict(result.entity_counts)
 
     def complete(
@@ -106,19 +126,22 @@ class GuardedLLM:
         identifiers: Iterable[str] = (),
         instructions: str | None = None,
         log_action: bool = True,
+        trusted_static: Iterable[str] = (),
     ) -> str:
         """Mask, log and send one prompt; return the reply text.
 
         ``log_action=False`` lets a caller (the agent tool loop) log its own richer step record.
         """
         names = list(identifiers)
-        masked_prompt, counts = self.mask(prompt, names)
+        blocks = [b for b in trusted_static if b and b.strip()]
+        masked_prompt, counts = self.mask(prompt, names, blocks)
+        used_trusted = any(b in prompt for b in blocks)
         masked_instructions: str | None = None
         if instructions:
             masked_instructions, instruction_counts = self.mask(instructions, names)
             counts = dict(Counter(counts) + Counter(instruction_counts))
         logged = masked_prompt if masked_instructions is None else f"{masked_instructions}\n\n{masked_prompt}"
-        self.ops.log_prompt(self.dsn, self.run_id, agent, logged, counts)
+        self.ops.log_prompt(self.dsn, self.run_id, agent, logged, counts, trusted_static=used_trusted)
 
         before = self.client.total_tokens
         try:

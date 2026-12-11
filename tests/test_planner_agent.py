@@ -224,7 +224,7 @@ def test_shift_without_a_timestamp_decision_citing_its_column_is_rejected(setup)
 def test_evidence_is_checked_against_brief_and_profile(setup) -> None:
     def quote(p):
         p["decisions"][2]["evidence_refs"] = ['"Calls always belong to a subscriber."']
-    assert "quote is not verbatim" in problems(setup, quote)
+    assert "is not in the domain brief, the rule pack file or the rule pack summary" in problems(setup, quote)
 
     def value(p):
         p["decisions"][0]["evidence_refs"] = ["value:C003=%d/%m/%Y"]
@@ -393,3 +393,29 @@ def test_basis_words_match_snake_case_values() -> None:
     from pipelineiq.agents.planner_agent import _BASIS_WORDS
     assert all(_BASIS_WORDS.search(v) for v in ("interval_start", "interval end", "START", "period-ending"))
     assert not any(_BASIS_WORDS.search(v) for v in ("restart_count", "friend", "kWh"))
+
+
+def test_quotes_are_normalised_and_may_come_from_brief_rule_pack_file_or_summary(setup) -> None:
+    def quoted(ref):
+        return lambda p: p["decisions"][2].update(evidence_refs=[ref])
+    sentence = "every   call must belong to a KNOWN subscriber."
+    for ref in (f'"{sentence}"', f'""{sentence}""', f'  "{sentence}"  ', f"“{sentence}”",
+                '"Pack default unit (for sources without a unit column): none"',  # line built into the goal
+                '"Reason codes: MISSING_DURATION, NEGATIVE_DURATION, UNKNOWN_SUBSCRIBER"',
+                '"NEGATIVE_DURATION, action: QUARANTINE"',  # from rule_pack.yaml
+                ):
+        assert problems(setup, quoted(ref)) == "", ref
+    assert "is not in the domain brief" in problems(setup, quoted('"Pack default unit: kWh"'))
+
+
+def test_pack_text_reaches_the_model_unmasked_but_data_stays_masked(setup, monkeypatch) -> None:
+    profile, pack, build, settings = setup
+    brief = pack.domain_brief
+    pack_with_name = pack.model_copy(update={"domain_brief": brief + "\nContact Ann Lee for questions.\n"})
+    monkeypatch.setattr("pipelineiq.agents.planner_agent.load_rule_pack", lambda _: pack_with_name)
+    llm, fake, ops = build(final(plan()))
+    run_planner_agent(llm, settings, "run_t")
+    sent = fake.calls[0]["input"]
+    assert "Contact Ann Lee for questions." in sent  # trusted static brief is untouched
+    assert ops.trusted_flags[0] is True
+    assert "TRUSTEDBLOCK" not in sent and "Pack default unit (for sources without a unit column): none" in sent

@@ -245,6 +245,10 @@ class Agent(ABC, Generic[OutputT]):
         """Schema names (files, tables, columns) that must reach the model unmasked."""
         return ()
 
+    def trusted_static(self, context: Mapping[str, Any]) -> Iterable[str]:
+        """Pack-authored static text blocks in the goal that bypass masking (never data); logged as trusted."""
+        return ()
+
     def validate(self, output: OutputT, context: Mapping[str, Any]) -> None:
         """Deterministic output checks; raise ``ValueError`` to reject the final answer."""
 
@@ -295,6 +299,7 @@ class Agent(ABC, Generic[OutputT]):
             "action", "tool", "args", "final", "output", "Transcript", "Next", "Goal",
         }
         instructions = self.instructions_for(tools)
+        trusted = list(self.trusted_static(context))
         entries: list[_Entry] = []
         rejected: list[str] = []
         budget, step, error_counts = max_steps, 0, []
@@ -308,7 +313,8 @@ class Agent(ABC, Generic[OutputT]):
             step += 1
             before = self.llm.tokens_by_agent[self.name]
             reply = self.llm.complete(
-                self._render(goal, render_transcript(entries), step, budget), self.name, names, instructions, log_action=False
+                self._render(goal, render_transcript(entries), step, budget), self.name, names, instructions, log_action=False,
+                trusted_static=trusted,
             )
             tokens = self.llm.tokens_by_agent[self.name] - before
             try:

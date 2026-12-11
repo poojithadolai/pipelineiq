@@ -1,7 +1,7 @@
 """Run the Planner agent on a profiled and analysed run (real LLM; Vault must be running).
 
 Usage: source scripts/env.sh && python scripts/pipeline/run_planner.py [run_id]
-Without a run_id the latest run with findings is used. Needs findings from run_profiler_agent.py.
+Without a run_id the latest LANDED run is used (never an older one). Needs findings from run_profiler_agent.py.
 """
 
 from __future__ import annotations
@@ -19,14 +19,8 @@ from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM  # noqa: E402
 from pipelineiq.landing import landed_files  # noqa: E402
 from pipelineiq.llm import LLMClient, LLMError  # noqa: E402
 from pipelineiq.masking import MaskingGate  # noqa: E402
+from pipelineiq.runs import latest_landed_run  # noqa: E402
 from pipelineiq.settings import load_settings  # noqa: E402
-
-
-def latest_run_id(root: Path) -> str:
-    runs = sorted(p.name.removeprefix("run_id=") for p in root.glob("run_id=*") if (p / "findings.json").is_file())
-    if not runs:
-        raise FileNotFoundError(f"no findings found under {root}; run run_profiler_agent.py first")
-    return runs[-1]
 
 
 def progress(info: dict) -> None:
@@ -38,7 +32,14 @@ def progress(info: dict) -> None:
 def main(argv: list[str]) -> int:
     settings = load_settings()
     try:
-        run_id = argv[1] if len(argv) > 1 else latest_run_id(settings.storage_root / "findings")
+        run_id = argv[1] if len(argv) > 1 else latest_landed_run(settings)
+        if run_id is None:
+            print("FAIL: no landed run found; run scripts/pipeline/run_landing_and_profile.py first")
+            return 1
+        if not (settings.storage_root / "findings" / f"run_id={run_id}" / "findings.json").is_file():
+            print(f"FAIL: run {run_id} has no findings.json; run scripts/pipeline/run_profiler_agent.py first")
+            return 1
+        print(f"planning run {run_id}")
         profile = load_profile(settings, run_id)
         gate = MaskingGate.from_rule_pack(
             settings.project_root / "rulepacks" / profile["rule_pack"], landed_files(settings, run_id)

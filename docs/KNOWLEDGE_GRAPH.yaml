@@ -38,6 +38,7 @@ nodes:
   - {id: C_SPEC, type: component, name: spec.py (PlannerOutput, PipelineSpec, linked_decision, resolve_spec), path: src/pipelineiq/spec.py, status: done}
   - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: done}
   - {id: C_SPEC_APPROVAL, type: component, name: spec_approval.py (decide, finalize_spec), path: src/pipelineiq/spec_approval.py, status: done}
+  - {id: C_RUNS, type: component, name: runs.py (latest landed run), path: src/pipelineiq/runs.py, status: done}
   - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
   - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
   # --- agents
@@ -78,6 +79,7 @@ nodes:
   - {id: S_RUN_PROFILER, type: script, name: scripts/pipeline/run_profiler_agent.py}
   - {id: S_RUN_PLANNER, type: script, name: scripts/pipeline/run_planner.py}
   - {id: S_APPROVALS, type: script, name: scripts/pipeline/approvals.py (list show approve reject change finalize)}
+  - {id: S_RUN_THROUGH_PLAN, type: script, name: scripts/pipeline/run_through_plan.py (landing, profile, Profiler, Planner for a new run)}
   - {id: S_SHOW_SPEC, type: script, name: scripts/pipeline/show_spec.py (compact spec view)}
   - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
   - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
@@ -95,6 +97,7 @@ nodes:
   - {id: DEC_SIGNALS, type: decision, name: Signal accounting - every signal becomes a finding or a reasoned dismissal}
   - {id: DEC_CONFIDENCE_CODE, type: decision, name: Confidence computed by code, never by the LLM}
   - {id: DEC_CODE_BOOKKEEPING, type: decision, name: Code links transformations to decisions and marks absent fields; the agent only maps and decides}
+  - {id: DEC_TRUSTED_STATIC, type: decision, name: Pack-authored static text (domain brief, rule pack summary) bypasses masking, flagged trusted_static in prompt_audit_log}
   - {id: DEC_DEV_VAULT, type: decision, name: Dev-mode Vault, re-seed secret each start}
   - {id: DEC_COPILOT_VS_RUNTIME, type: decision, name: Copilot/Claude build the project; runtime agents live in PipelineIQ code}
   # --- steps
@@ -179,6 +182,13 @@ edges:
   - {from: DEC_CONFIDENCE_CODE, to: C_CONFIDENCE, rel: explains}
   - {from: DEC_CODE_BOOKKEEPING, to: C_SPEC, rel: explains}
   - {from: CFG_PACK_UTIL, to: C_SPEC, rel: supplies_default_unit_and_optional_fields}
+  - {from: DEC_TRUSTED_STATIC, to: C_GUARDED_LLM, rel: explains}
+  - {from: C_GUARDED_LLM, to: T_PROMPT_AUDIT, rel: flags_trusted_static}
+  - {from: S_RUN_THROUGH_PLAN, to: A_PLANNER, rel: runs}
+  - {from: S_RUN_THROUGH_PLAN, to: A_PROFILER, rel: runs}
+  - {from: S_RUN_THROUGH_PLAN, to: C_LANDING, rel: runs}
+  - {from: C_RUNS, to: S_SHOW_SPEC, rel: selects_run_for}
+  - {from: C_RUNS, to: S_RUN_PLANNER, rel: selects_run_for}
   - {from: DEC_DEV_VAULT, to: S_SEED_VAULT, rel: explains}
   - {from: S_INIT_DB, to: X_POSTGRES, rel: applies_schema_to}
   - {from: S_LAND_PROFILE, to: C_LANDING, rel: runs}

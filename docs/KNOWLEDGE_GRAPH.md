@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 89, edges: 90.
+Updated: 2026-12-11. Nodes: 92, edges: 97.
 
 ```mermaid
 flowchart LR
@@ -32,6 +32,7 @@ flowchart LR
     C_SPEC["spec.py  PlannerOutput"]
     C_CONFIDENCE["confidence.py"]
     C_SPEC_APPROVAL["spec_approval.py  decide"]
+    C_RUNS["runs.py  latest landed run"]
     C_SANDBOX["sandbox runner"]
     C_EVALUATOR["evaluator  scores vs answer key"]
   end
@@ -143,6 +144,7 @@ flowchart LR
   A_REPORTER -->|summarises| L_LEDGER
   A_INSIGHTS -->|reads_aggregates_of| L_GOLD
   CFG_PACK_UTIL -->|supplies_default_unit_and_op| C_SPEC
+  C_GUARDED_LLM -->|flags_trusted_static| T_PROMPT_AUDIT
   C_SPEC_APPROVAL -->|reads_and_decides| T_APPROVAL
   C_SPEC_APPROVAL -->|finalizes_to_approved| D_SPEC_JSON
   A_PLANNER -->|opens_requests| T_APPROVAL
@@ -210,6 +212,7 @@ Dashed boxes are pending (not built yet).
 | C_SPEC | spec.py (PlannerOutput | done | src/pipelineiq/spec.py |
 | C_CONFIDENCE | confidence.py | done | src/pipelineiq/confidence.py |
 | C_SPEC_APPROVAL | spec_approval.py (decide | done | src/pipelineiq/spec_approval.py |
+| C_RUNS | runs.py (latest landed run) | done | src/pipelineiq/runs.py |
 | C_SANDBOX | sandbox runner | pending |  |
 | C_EVALUATOR | evaluator (scores vs answer key) | pending |  |
 
@@ -270,6 +273,7 @@ Dashed boxes are pending (not built yet).
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
 | S_RUN_PLANNER | scripts/pipeline/run_planner.py |  |  |
 | S_APPROVALS | scripts/pipeline/approvals.py (list show approve reject change finalize) |  |  |
+| S_RUN_THROUGH_PLAN | scripts/pipeline/run_through_plan.py (landing |  |  |
 | S_SHOW_SPEC | scripts/pipeline/show_spec.py (compact spec view) |  |  |
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |
@@ -295,6 +299,7 @@ Dashed boxes are pending (not built yet).
 | DEC_SIGNALS | Signal accounting - every signal becomes a finding or a reasoned dismissal |  |  |
 | DEC_CONFIDENCE_CODE | Confidence computed by code |  |  |
 | DEC_CODE_BOOKKEEPING | Code links transformations to decisions and marks absent fields; the agent only maps and decides |  |  |
+| DEC_TRUSTED_STATIC | Pack-authored static text (domain brief |  |  |
 | DEC_DEV_VAULT | Dev-mode Vault |  |  |
 | DEC_COPILOT_VS_RUNTIME | Copilot/Claude build the project; runtime agents live in PipelineIQ code |  |  |
 

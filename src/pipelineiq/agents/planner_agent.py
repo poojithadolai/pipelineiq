@@ -37,7 +37,7 @@ from pipelineiq.spec import (
     resolve_spec,
 )
 
-PACK_SECTIONS = ("entities", "conventions", "reason_codes", "rules", "aggregates", "approval_policy", "domain_brief")
+PACK_SECTIONS = ("entities", "conventions", "reason_codes", "rules", "aggregates", "approval_policy")
 _ID_COLUMN, _ID_TABLE, _ID_SIGNAL = (re.compile(p) for p in (r"^C\d{3,}$", r"^T\d{2,}$", r"^S\d{3,}$"))
 GOAL_HEADINGS = ("Domain", "Logical", "Pack", "Optional", "Column", "Profiler", "Signals", "Relationships", "Goal")
 _QUOTE_CHARS = "\"“”"
@@ -102,6 +102,22 @@ def logical_fields(pack: RulePack) -> list[str]:
     return [f"{e}.{n} {f.role.value} {f.type.value}" for e, ent in pack.entities.items() for n, f in ent.fields.items()]
 
 
+def pack_summary(pack: RulePack) -> str:
+    """The rule pack as shown to the model. Static, pack-authored text: sent unmasked and quotable as evidence."""
+    policy = pack.approval_policy
+    optional = ", ".join(f"{e}.{n}" for e, ent in pack.entities.items() for n, f in ent.fields.items() if f.optional)
+    return (
+        f"# Logical model (entity.field role type)\n{chr(10).join(logical_fields(pack))}\n\n"
+        f"# Pack rules (id type fields -> reason code)\n{chr(10).join(_rule_line(r) for r in pack.rules)}\n\n"
+        f"# Optional fields: {optional or 'none'} (code marks an optional or unsuppliable field absent; you do nothing)\n"
+        f"Pack default unit (for sources without a unit column): {pack.default_unit or 'none'}\n\n"
+        f"# Pack conventions\n{json.dumps([c.model_dump(mode='json') for c in pack.conventions])}\n"
+        f"Reason codes: {', '.join(rc.code for rc in pack.reason_codes)}\n"
+        f"Decisions of these kinds need human approval unless declared in the data: "
+        f"{', '.join(k.value for k in policy.always_require_when_not_declared) or 'none'}"
+    )
+
+
 def _rule_line(rule: Any) -> str:
     return f"{rule.id} {rule.type} {' '.join(rule_fields(rule))} -> {rule.reason_code}"
 
@@ -148,22 +164,19 @@ class PlannerAgent(Agent[PlannerOutput]):
     def build_goal(self, context: Mapping[str, Any]) -> str:
         pack: RulePack = context["pack"]
         inv = Inventory(context["profile"])
-        policy = pack.approval_policy
         return (
             f"# Domain brief\n{pack.domain_brief.strip()}\n\n"
-            f"# Logical model (entity.field role type)\n{chr(10).join(logical_fields(pack))}\n\n"
-            f"# Pack rules (id type fields -> reason code)\n{chr(10).join(_rule_line(r) for r in pack.rules)}\n\n"
-            f"# Optional fields: {', '.join(f'{e}.{n}' for e, ent in pack.entities.items() for n, f in ent.fields.items() if f.optional) or 'none'}"
-            f" (code marks an optional or unsuppliable field absent; you do nothing)\n"
-            f"Pack default unit (for sources without a unit column): {pack.default_unit or 'none'}\n\n"
-            f"# Pack conventions\n{json.dumps([c.model_dump(mode='json') for c in pack.conventions])}\n"
-            f"Reason codes: {', '.join(rc.code for rc in pack.reason_codes)}\n"
-            f"Decisions of these kinds need human approval unless declared in the data: "
-            f"{', '.join(k.value for k in policy.always_require_when_not_declared) or 'none'}\n\n"
+            f"{pack_summary(pack)}\n\n"
             f"# Column inventory (tables T##, columns C###)\n{_findings_prompt(context['findings'], inv, context['profile'])}\n\n"
             f"# Signals (already accounted for in the findings; for reference)\n{signals_prompt(detect_signals(context['profile']), inv)}\n\n"
-            "# Goal\nEverything needed is above; answer in your first step unless a detail is genuinely unclear. Produce the pipeline specification: one source per table, rule bindings and decisions, using ids only."
+            "# Goal\nEverything needed is above; answer in your first step unless a detail is genuinely unclear. "
+            "Produce the pipeline specification: one source per table, rule bindings and decisions, using ids only. "
+            "Quote evidence only from the domain brief or the rule pack summary, exactly as written, without altering it."
         )
+
+    def trusted_static(self, context: Mapping[str, Any]) -> Iterable[str]:
+        pack: RulePack = context["pack"]
+        return [pack.domain_brief.strip(), pack_summary(pack)]
 
     def tools(self, context: Mapping[str, Any]) -> ToolRegistry:
         return PlannerTools(context["profile"], context["findings"], context["pack"]).registry()
@@ -177,6 +190,10 @@ class PlannerAgent(Agent[PlannerOutput]):
             names.update(ent.fields)
             names.update(f"{entity}.{f}" for f in ent.fields)
         names.update(GOAL_HEADINGS)
+        for f in context["profile"]["files"]:  # date formats must reach the model unmasked
+            for table in f["tables"].values():
+                for stats in table["columns"].values():
+                    names.update(stats.get("datetime_formats", {}))
         names.update(r.id for r in pack.rules)
         names.update(rc.code for rc in pack.reason_codes)
         return names
@@ -201,6 +218,11 @@ def _value_blob(profile: Mapping[str, Any], inv: Inventory, target: str) -> str 
     return None
 
 
+def quote_corpus(pack: RulePack) -> tuple[str, str, str]:
+    """Texts a quoted evidence may come from: domain brief, rule_pack.yaml and the pack summary the model saw."""
+    return pack.domain_brief, pack.source_text, pack_summary(pack)
+
+
 def _check_evidence(draft: Any, profile: Mapping[str, Any], pack: RulePack, inv: Inventory,
                     signals: set[str]) -> list[str]:
     problems: list[str] = []
@@ -221,8 +243,10 @@ def _check_evidence(draft: Any, profile: Mapping[str, Any], pack: RulePack, inv:
                 values += 1
         elif ref[:1] in _QUOTE_CHARS:
             quotes += 1
-            if not is_verbatim(ref.strip(_QUOTE_CHARS), pack.domain_brief, pack.source_text):
-                problems.append(f"{where}: quote is not verbatim in the domain brief or rule pack: {ref[:80]!r}")
+            if not is_verbatim(ref, *quote_corpus(pack)):
+                problems.append(f"{where}: quote {ref[:80]!r} is not in the domain brief, the rule pack file or the "
+                                "rule pack summary; copy a sentence exactly as written there, or use evidence_kind "
+                                "inferred with column ids instead")
         elif _ID_COLUMN.match(ref):
             if ref not in inv.column_by_id:
                 problems.append(f"{where}: unknown column id {ref!r}")

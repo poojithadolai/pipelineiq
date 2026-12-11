@@ -27,6 +27,7 @@ def test_run_file_prompt_and_action_roundtrip(dsn: str) -> None:
         ops_store.register_file(dsn, run_id, "a.csv", "source", "/x/a.csv", "ab" * 32, 10, "ab" * 32, True)
         ops_store.register_file(dsn, run_id, "a.csv", "source", "/x/a.csv", "ab" * 32, 10, None, False)
         ops_store.log_prompt(dsn, run_id, "profiler", "hello <PERSON>", {"PERSON": 1})
+        ops_store.log_prompt(dsn, run_id, "planner", "brief", {}, trusted_static=True)
         ops_store.log_agent_action(dsn, run_id, "profiler", "profile", {"tables": 3}, "ok")
         ops_store.finish_run(dsn, run_id, "done")
         with ops_store.connect(dsn) as conn, conn.cursor() as cur:
@@ -34,8 +35,9 @@ def test_run_file_prompt_and_action_roundtrip(dsn: str) -> None:
             assert cur.fetchone() == ("done", True)
             cur.execute("SELECT count(*), bool_and(checksum_ok) FROM source_file_registry WHERE run_id=%s", (run_id,))
             assert cur.fetchone() == (1, False)
-            cur.execute("SELECT masked_entity_counts FROM prompt_audit_log WHERE run_id=%s", (run_id,))
-            assert cur.fetchone()[0] == {"PERSON": 1}
+            cur.execute("SELECT masked_entity_counts, trusted_static FROM prompt_audit_log WHERE run_id=%s ORDER BY id",
+                        (run_id,))
+            assert cur.fetchall() == [({"PERSON": 1}, False), ({}, True)]
             cur.execute("SELECT detail->>'tables' FROM agent_action_log WHERE run_id=%s", (run_id,))
             assert cur.fetchone()[0] == "3"
     finally:

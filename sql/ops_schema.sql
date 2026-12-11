@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS prompt_audit_log (
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE prompt_audit_log ADD COLUMN IF NOT EXISTS trusted_static BOOLEAN NOT NULL DEFAULT false;
+
 CREATE INDEX IF NOT EXISTS prompt_audit_log_run_idx ON prompt_audit_log (run_id);
 
 CREATE TABLE IF NOT EXISTS agent_action_log (

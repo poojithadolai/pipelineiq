@@ -92,3 +92,15 @@ def test_custom_validator_failure_is_retried_then_raises(telecom_gate) -> None:
     with pytest.raises(AgentOutputError, match="count must be positive"):
         llm.complete_json("q", "profiler", Verdict, validate=reject)
     assert len(fake.calls) == 2
+
+
+def test_trusted_static_blocks_bypass_masking_and_are_flagged_in_the_audit_log(telecom_gate) -> None:
+    brief = "Brief: Ann Lee is the pack author."
+    llm, fake, ops = make(telecom_gate, "ok", "ok")
+    llm.complete(f"{brief}\nData: Ann Lee called.", "planner", trusted_static=[brief])
+    sent = fake.calls[0]["input"]
+    assert brief in sent and "Data: <PERSON> called." in sent and "TRUSTEDBLOCK" not in sent
+    assert ops.trusted_flags == [True] and brief in ops.prompts[0][1]
+    llm.complete("Data: Ann Lee called.", "planner", trusted_static=[brief])  # block absent: nothing trusted
+    assert ops.trusted_flags == [True, False] and "Ann Lee" not in fake.calls[1]["input"]
+    llm.mask("Ann Lee", trusted_static=[""])  # blank blocks are ignored

@@ -43,8 +43,9 @@ Output:
 Evidence kinds and what they require in evidence_refs:
 - declared_in_data: the data itself states it. Cite value:<C###|T##>=<text> where the text occurs in the profile of
   that column or table (a declared unit, a detected format, a key name). The text is checked against the profile.
-- stated_in_domain_brief: cite the sentence as a verbatim quote in double quotes (checked against the brief and the
-  rule pack text). Never paraphrase inside quotes.
+- stated_in_domain_brief: cite one sentence or line as a verbatim quote in double quotes, copied character for
+  character from the domain brief, the rule pack summary in the goal, or rule_pack.yaml (checked, ignoring case and
+  whitespace). Never paraphrase, shorten with dots or merge lines; keep quotes short (one sentence or line).
 - inferred: you concluded it from patterns; cite the C###, T## or S### ids you used.
 Declarations in the data come first. When a table has a column that declares a timestamp basis (a low-cardinality
 column naming interval start or end) or a unit, that decision MUST be declared_in_data and cite that column id and a

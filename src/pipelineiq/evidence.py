@@ -10,9 +10,12 @@ _WS = re.compile(r"\s+")
 _MARKUP = re.compile(r"[*_`]")
 
 
+_QUOTE_MARKS = "\"'“”‘’`"
+
+
 def normalise(text: str) -> str:
-    """Collapse whitespace and drop markdown emphasis so wrapped lines still match."""
-    return _WS.sub(" ", _MARKUP.sub("", text)).strip()
+    """Case-insensitive form: markdown emphasis dropped, whitespace collapsed, surrounding quote marks removed."""
+    return _WS.sub(" ", _MARKUP.sub("", text)).strip().strip(_QUOTE_MARKS + " ").casefold()
 
 
 def quotes_in(text: str, min_chars: int = MIN_QUOTE_CHARS) -> list[str]:

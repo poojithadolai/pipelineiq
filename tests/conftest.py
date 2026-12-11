@@ -20,11 +20,14 @@ class FakeOps:
 
     def __init__(self) -> None:
         self.prompts: list[tuple[str, str, dict[str, int]]] = []
+        self.trusted_flags: list[bool] = []
         self.actions: list[tuple[str, str, dict[str, Any], str]] = []
         self.approvals: dict[int, dict[str, Any]] = {}
 
-    def log_prompt(self, dsn: str, run_id: str, agent: str, prompt_masked: str, counts: dict[str, int]) -> int:
+    def log_prompt(self, dsn: str, run_id: str, agent: str, prompt_masked: str, counts: dict[str, int],
+                   trusted_static: bool = False) -> int:
         self.prompts.append((agent, prompt_masked, dict(counts)))
+        self.trusted_flags.append(trusted_static)
         return len(self.prompts)
 
     def log_agent_action(self, dsn: str, run_id: str, agent: str, action: str, detail: dict[str, Any],

@@ -283,6 +283,9 @@ class ProfilerAgent(Agent[ProfilerOutput]):
             "using ids only."
         )
 
+    def trusted_static(self, context: Mapping[str, Any]) -> Iterable[str]:
+        return [context["domain_brief"].strip()]
+
     def tools(self, context: Mapping[str, Any]) -> ToolRegistry:
         return ProfileTools(context["profile"]).registry()
 

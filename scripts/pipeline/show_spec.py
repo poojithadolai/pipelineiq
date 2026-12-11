@@ -1,7 +1,7 @@
 """Print a pipeline spec compactly: per source the mappings, transformations and rule bindings (names resolved).
 
 Usage: source scripts/env.sh && python scripts/pipeline/show_spec.py [run_id] [--approved]
-Without a run_id the latest run with a spec is used.
+Without a run_id the latest LANDED run is used (never an older one). The run shown is always printed.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from pipelineiq.agents.planner_agent import spec_path  # noqa: E402
+from pipelineiq.runs import latest_landed_run  # noqa: E402
 from pipelineiq.settings import load_settings  # noqa: E402
 
 
@@ -54,18 +55,16 @@ def main(argv: list[str]) -> int:
     settings = load_settings()
     approved = "--approved" in argv
     args = [a for a in argv[1:] if not a.startswith("--")]
-    if args:
-        run_id = args[0]
-    else:
-        runs = sorted(p.parent.name.removeprefix("run_id=") for p in (settings.storage_root / "spec").glob("run_id=*/pipeline_spec.json"))
-        if not runs:
-            print("FAIL: no spec found; run run_planner.py first")
-            return 1
-        run_id = runs[-1]
+    run_id = args[0] if args else latest_landed_run(settings)
+    if run_id is None:
+        print("FAIL: no landed run found")
+        return 1
     path = spec_path(settings, run_id, approved)
     if not path.is_file():
-        print(f"FAIL: {path} not found")
+        print(f"FAIL: run {run_id} has no {'approved' if approved else 'draft'} spec ({path.name}); "
+              "run scripts/pipeline/run_planner.py" + (" and approvals.py finalize" if approved else ""))
         return 1
+    print(f"showing run {run_id}{'' if args else ' (latest landed run)'}: {path}")
     print(render(json.loads(path.read_text(encoding="utf-8"))))
     return 0
 
