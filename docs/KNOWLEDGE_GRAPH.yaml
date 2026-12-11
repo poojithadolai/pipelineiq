@@ -14,7 +14,7 @@ nodes:
   # --- layers
   - {id: L_LANDING, type: layer, name: Landing, status: done}
   - {id: L_PROFILE, type: layer, name: Profile, status: done}
-  - {id: L_BRONZE, type: layer, name: Bronze, status: pending}
+  - {id: L_BRONZE, type: layer, name: Bronze, status: in_progress}
   - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: pending}
   - {id: L_LEDGER, type: layer, name: Reconciliation ledger, status: pending}
   - {id: L_GOLD, type: layer, name: Gold, status: pending}
@@ -39,15 +39,22 @@ nodes:
   - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: done}
   - {id: C_SPEC_APPROVAL, type: component, name: spec_approval.py (decide, finalize_spec), path: src/pipelineiq/spec_approval.py, status: done}
   - {id: C_RUNS, type: component, name: runs.py (latest landed run), path: src/pipelineiq/runs.py, status: done}
-  - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
+  - {id: C_CONTRACT, type: component, name: codegen/contract.py (Bronze contract text), path: src/pipelineiq/codegen/contract.py, status: done}
+  - {id: C_CODEGEN_REGISTRY, type: component, name: codegen/registry.py (generated code store, fingerprint reuse), path: src/pipelineiq/codegen/registry.py, status: done}
+  - {id: C_STATIC_CHECK, type: component, name: codegen/static_check.py (AST reviewer), path: src/pipelineiq/codegen/static_check.py, status: done}
+  - {id: C_SANDBOX, type: component, name: codegen/sandbox.py (subprocess runner), path: src/pipelineiq/codegen/sandbox.py, status: done}
+  - {id: C_LANDED_FACTS, type: component, name: codegen/landed.py (landed facts and oracle Bronze from the deterministic readers), path: src/pipelineiq/codegen/landed.py, status: done}
+  - {id: C_BRONZE_LOOP, type: component, name: codegen/bronze_loop.py (generate-test-heal per table), path: src/pipelineiq/codegen/bronze_loop.py, status: done}
+  - {id: D_GENERATED, type: data_asset, name: data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json)}
+  - {id: D_BRONZE, type: data_asset, name: data/lake/bronze/run_id=*/T##.parquet}
   - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
   # --- agents
   - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
   - {id: A_PLANNER, type: agent, name: Planner agent, path: src/pipelineiq/agents/planner_agent.py, definition: src/pipelineiq/agents/definitions/planner.md, status: done, note: not yet run against the real LLM}
-  - {id: A_CODEGEN, type: agent, name: Code Generator, status: pending}
-  - {id: A_TESTGEN, type: agent, name: Test Generator, status: pending}
-  - {id: A_REVIEWER, type: agent, name: Reviewer (static checks + sandbox), status: pending}
-  - {id: A_HEALER, type: agent, name: Self-Healing agent, status: pending}
+  - {id: A_CODEGEN, type: agent, name: Code Generator (Bronze), path: src/pipelineiq/agents/codegen_agents.py, definition: src/pipelineiq/agents/definitions/code_generator.md, status: done}
+  - {id: A_TESTGEN, type: agent, name: Test Generator (Bronze), definition: src/pipelineiq/agents/definitions/test_generator.md, status: done}
+  - {id: A_REVIEWER, type: agent, name: Reviewer (static checks + sandbox; deterministic code, not an LLM), status: done}
+  - {id: A_HEALER, type: agent, name: Self-Healing agent (Healer), definition: src/pipelineiq/agents/definitions/healer.md, status: done}
   - {id: A_REPORTER, type: agent, name: Reporter, status: pending}
   - {id: A_INSIGHTS, type: agent, name: Insights agent (charts on request), status: pending}
   # --- config
@@ -105,7 +112,7 @@ nodes:
   - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
   - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: done, note: built and tested; first real run pending}
-  - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: pending}
+  - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: in_progress, note: 5a infrastructure done}
   - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
@@ -200,6 +207,20 @@ edges:
   - {from: C_SPEC_APPROVAL, to: D_SPEC_JSON, rel: finalizes_to_approved}
   - {from: A_PLANNER, to: T_APPROVAL, rel: opens_requests}
   - {from: C_EVIDENCE, to: A_PLANNER, rel: verifies_quotes_for}
+  - {from: C_CONTRACT, to: A_CODEGEN, rel: trusted_static_input_of}
+  - {from: C_CONTRACT, to: A_TESTGEN, rel: trusted_static_input_of}
+  - {from: C_CONTRACT, to: A_HEALER, rel: trusted_static_input_of}
+  - {from: C_LANDED_FACTS, to: A_TESTGEN, rel: supplies_facts_without_values}
+  - {from: C_LANDED_FACTS, to: C_BRONZE_LOOP, rel: oracle_for_tests_and_reconciliation}
+  - {from: C_BRONZE_LOOP, to: A_CODEGEN, rel: runs}
+  - {from: C_BRONZE_LOOP, to: A_TESTGEN, rel: runs}
+  - {from: C_BRONZE_LOOP, to: A_HEALER, rel: runs}
+  - {from: C_BRONZE_LOOP, to: C_STATIC_CHECK, rel: uses}
+  - {from: C_BRONZE_LOOP, to: C_SANDBOX, rel: uses}
+  - {from: C_BRONZE_LOOP, to: C_CODEGEN_REGISTRY, rel: reuses_by_fingerprint}
+  - {from: C_CODEGEN_REGISTRY, to: D_GENERATED, rel: stores}
+  - {from: C_BRONZE_LOOP, to: D_BRONZE, rel: writes}
+  - {from: C_BRONZE_LOOP, to: T_APPROVAL, rel: opens_gate2_on_three_failed_heals}
   - {from: STEP_1, to: STEP_2, rel: next}
   - {from: STEP_2, to: STEP_3, rel: next}
   - {from: STEP_3, to: STEP_4, rel: next}

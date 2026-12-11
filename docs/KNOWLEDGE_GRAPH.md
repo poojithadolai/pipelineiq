@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 92, edges: 97.
+Updated: 2026-12-11. Nodes: 99, edges: 111.
 
 ```mermaid
 flowchart LR
@@ -33,20 +33,27 @@ flowchart LR
     C_CONFIDENCE["confidence.py"]
     C_SPEC_APPROVAL["spec_approval.py  decide"]
     C_RUNS["runs.py  latest landed run"]
-    C_SANDBOX["sandbox runner"]
+    C_CONTRACT["codegen/contract.py  Bronze contract text"]
+    C_CODEGEN_REGISTRY["codegen/registry.py  generated code store"]
+    C_STATIC_CHECK["codegen/static_check.py  AST reviewer"]
+    C_SANDBOX["codegen/sandbox.py  subprocess runner"]
+    C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
+    C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
     C_EVALUATOR["evaluator  scores vs answer key"]
   end
   subgraph agents[Agents]
     A_PROFILER["Profiler agent"]
     A_PLANNER["Planner agent"]
-    A_CODEGEN["Code Generator"]
-    A_TESTGEN["Test Generator"]
-    A_REVIEWER["Reviewer  static checks + sandbox"]
-    A_HEALER["Self-Healing agent"]
+    A_CODEGEN["Code Generator  Bronze"]
+    A_TESTGEN["Test Generator  Bronze"]
+    A_REVIEWER["Reviewer  static checks + sandbox; deterministic code"]
+    A_HEALER["Self-Healing agent  Healer"]
     A_REPORTER["Reporter"]
     A_INSIGHTS["Insights agent  charts on request"]
   end
   subgraph data_assets[Data assets]
+    D_GENERATED["data/lake/generated/ fingerprint /v N /  code.py tests.py meta.json"]
+    D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
     D_SOURCES["4 source extracts  MDM csv"]
     D_REFERENCE["reference data  customer_master"]
     D_ANSWER_KEY["ground_truth/  answer key; agents must never see"]
@@ -149,16 +156,24 @@ flowchart LR
   C_SPEC_APPROVAL -->|finalizes_to_approved| D_SPEC_JSON
   A_PLANNER -->|opens_requests| T_APPROVAL
   C_EVIDENCE -->|verifies_quotes_for| A_PLANNER
-  style L_BRONZE stroke-dasharray: 5 5
+  C_CONTRACT -->|trusted_static_input_of| A_CODEGEN
+  C_CONTRACT -->|trusted_static_input_of| A_TESTGEN
+  C_CONTRACT -->|trusted_static_input_of| A_HEALER
+  C_LANDED_FACTS -->|supplies_facts_without_value| A_TESTGEN
+  C_LANDED_FACTS -->|oracle_for_tests_and_reconci| C_BRONZE_LOOP
+  C_BRONZE_LOOP -->|runs| A_CODEGEN
+  C_BRONZE_LOOP -->|runs| A_TESTGEN
+  C_BRONZE_LOOP -->|runs| A_HEALER
+  C_BRONZE_LOOP -->|uses| C_STATIC_CHECK
+  C_BRONZE_LOOP -->|uses| C_SANDBOX
+  C_BRONZE_LOOP -->|reuses_by_fingerprint| C_CODEGEN_REGISTRY
+  C_CODEGEN_REGISTRY -->|stores| D_GENERATED
+  C_BRONZE_LOOP -->|writes| D_BRONZE
+  C_BRONZE_LOOP -->|opens_gate2_on_three_failed_| T_APPROVAL
   style L_SILVER stroke-dasharray: 5 5
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
-  style C_SANDBOX stroke-dasharray: 5 5
   style C_EVALUATOR stroke-dasharray: 5 5
-  style A_CODEGEN stroke-dasharray: 5 5
-  style A_TESTGEN stroke-dasharray: 5 5
-  style A_REVIEWER stroke-dasharray: 5 5
-  style A_HEALER stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
   style T_LEDGER stroke-dasharray: 5 5
@@ -184,7 +199,7 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | L_LANDING | Landing | done |  |
 | L_PROFILE | Profile | done |  |
-| L_BRONZE | Bronze | pending |  |
+| L_BRONZE | Bronze | in_progress |  |
 | L_SILVER | Silver + Quarantine | pending |  |
 | L_LEDGER | Reconciliation ledger | pending |  |
 | L_GOLD | Gold | pending |  |
@@ -213,7 +228,12 @@ Dashed boxes are pending (not built yet).
 | C_CONFIDENCE | confidence.py | done | src/pipelineiq/confidence.py |
 | C_SPEC_APPROVAL | spec_approval.py (decide | done | src/pipelineiq/spec_approval.py |
 | C_RUNS | runs.py (latest landed run) | done | src/pipelineiq/runs.py |
-| C_SANDBOX | sandbox runner | pending |  |
+| C_CONTRACT | codegen/contract.py (Bronze contract text) | done | src/pipelineiq/codegen/contract.py |
+| C_CODEGEN_REGISTRY | codegen/registry.py (generated code store | done | src/pipelineiq/codegen/registry.py |
+| C_STATIC_CHECK | codegen/static_check.py (AST reviewer) | done | src/pipelineiq/codegen/static_check.py |
+| C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
+| C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
+| C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
 | C_EVALUATOR | evaluator (scores vs answer key) | pending |  |
 
 ## Agents
@@ -222,10 +242,10 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | A_PROFILER | Profiler agent | done | src/pipelineiq/agents/profiler_agent.py |
 | A_PLANNER | Planner agent | done | src/pipelineiq/agents/planner_agent.py |
-| A_CODEGEN | Code Generator | pending |  |
-| A_TESTGEN | Test Generator | pending |  |
-| A_REVIEWER | Reviewer (static checks + sandbox) | pending |  |
-| A_HEALER | Self-Healing agent | pending |  |
+| A_CODEGEN | Code Generator (Bronze) | done | src/pipelineiq/agents/codegen_agents.py |
+| A_TESTGEN | Test Generator (Bronze) | done |  |
+| A_REVIEWER | Reviewer (static checks + sandbox; deterministic code | done |  |
+| A_HEALER | Self-Healing agent (Healer) | done |  |
 | A_REPORTER | Reporter | pending |  |
 | A_INSIGHTS | Insights agent (charts on request) | pending |  |
 
@@ -242,6 +262,8 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| D_GENERATED | data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json) |  |  |
+| D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
 | D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
 | D_REFERENCE | reference data (customer_master |  |  |
 | D_ANSWER_KEY | ground_truth/ (answer key; agents must never see) |  | data/synthetic/utilities_smart_meter_v1/ground_truth/ |
@@ -311,5 +333,5 @@ Dashed boxes are pending (not built yet).
 | STEP_2 | Step 2 ops store landing profile masking | done |  |
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
 | STEP_4 | Step 4 planner spec confidence approvals | done | built and tested; first real run pending |
-| STEP_5 | Step 5 generate-test-heal loop | pending |  |
+| STEP_5 | Step 5 generate-test-heal loop | in_progress | 5a infrastructure done |
 | STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |

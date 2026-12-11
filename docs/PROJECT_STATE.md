@@ -16,7 +16,7 @@
 | 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
 | 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
 | 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | Built, awaiting first real LLM run | 188 passed, 1 skipped after Steps 4b-4d (scripted fake LLM, telecom plan end to end, Postgres approval test). Real run not yet done: user runs `run_planner.py` and reviews decisions BEFORE approving |
-| 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Pending | |
+| 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | 5a done (infrastructure, 253 passed, 1 skipped); 5b (run_bronze.py, reconciliation) in progress | |
 | 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
 ## Architecture in one paragraph
@@ -48,6 +48,13 @@ Landing copies source files untouched with sha256 and registers them. A determin
 - Timestamp-basis detection (`_basis_columns`) is a heuristic: a column with at most 5 distinct values, all containing start/end/begin(ning)/ending as separate words (interval_start counts).
 
 - Step 4d: quote evidence is normalised (surrounding quote marks stripped, whitespace collapsed, case-insensitive) and may come from the domain brief, rule_pack.yaml or the exact pack summary shown in the goal. `run_planner.py` and `show_spec.py` default to the latest LANDED run and never fall back to an older one (no findings -> "run scripts/pipeline/run_profiler_agent.py first"); show_spec prints the run it shows. `scripts/pipeline/run_through_plan.py` runs landing+profile, Profiler, Planner for a new run with per-stage token usage and stops at the first failure. Tool results (including `get_rule_pack_section`) are still masked; the domain brief is no longer served by that tool.
+
+## Step 5 design notes (Bronze generate-test-heal)
+- `codegen/contract.py` holds the Bronze contract text (shared by the three agents, sent as trusted static text). `codegen/registry.py` stores `generated/<fingerprint>/v<N>/{code.py,tests.py,meta.json}`; fingerprint = hash of the table's profile SCHEMA (format, table name, column names + type hints, structure key sets, contract version), no values and no file name. Reuse requires status tests_passed and matching sha256 of code and tests.
+- `codegen/static_check.py` (AST reviewer: allowed imports, no eval/exec/os/sys/network/dunder/getattr, open() only of `source_path` for reading, no writes, no literal paths, exact `load_bronze` signature) -> violations with line numbers feed the healer. `codegen/sandbox.py` runs loader and pytest in a subprocess (`python -I`, stripped env, temp cwd, CPU/memory/file limits, 60 s timeout, output cap, `unshare -rn` network namespace when available + socket block in `_runner.py`). It is defence in depth, not a security boundary.
+- `codegen/landed.py`: landed facts (row count, locators, record refs, raw columns, deterministic 25-row raw sample) come from the deterministic readers (`readers.read_source`), the independent oracle. The landing registry in Postgres has no row counts, so facts are computed from the landed files. Generated tests are first run against the oracle Bronze table (`oracle_bronze`); tests that fail there are regenerated once, then the table is stopped.
+- `codegen/bronze_loop.py` `run_table`: generate code -> generate tests -> static check -> sandbox loader -> sandbox tests -> heal (max 3) -> approval_request `BRONZE_<T##>` (gate 2, summary "bronze_generation_failed"). A registry hit re-runs the stored code and tests with NO LLM (the GuardedLLM is created lazily). The tested candidate Parquet is the Bronze output.
+- Agents (`agents/codegen_agents.py`): CodeGenerator (sees contract, table descriptor, profile tools; never tests), TestGenerator (sees contract + landing facts without values; never code), Healer (code + diagnosis only; returns code only, cannot edit tests). Healer code is protected as identifiers, not trusted, so masking still applies to test output.
 
 ## Known gaps and limitations
 - `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.
