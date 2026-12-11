@@ -1,0 +1,179 @@
+# PipelineIQ knowledge graph. Nodes = things; edges = how they connect.
+# Types: principle, layer, component, agent, config, data_asset, db_table, script, external, decision, step
+# Update this file whenever a component, table, agent, rule or decision changes; then run
+#   python scripts/dev/render_knowledge_graph.py
+updated: 2026-12-11
+nodes:
+  # --- principles
+  - {id: P_AGENTS_BUILD, type: principle, name: Agents write code; gates decide}
+  - {id: P_NO_BULK_TO_LLM, type: principle, name: LLM never sees bulk or unmasked data}
+  - {id: P_GENERATE_ONCE, type: principle, name: Generate once, run many without LLM}
+  - {id: P_BLIND_TESTS, type: principle, name: Test generator blind to code; code generator blind to answer key}
+  - {id: P_RECONCILE, type: principle, name: landed = silver + quarantine}
+  - {id: P_NEUTRAL_SRC, type: principle, name: src/ is domain-neutral; domain lives in rule packs}
+  # --- layers
+  - {id: L_LANDING, type: layer, name: Landing, status: done}
+  - {id: L_PROFILE, type: layer, name: Profile, status: done}
+  - {id: L_BRONZE, type: layer, name: Bronze, status: pending}
+  - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: pending}
+  - {id: L_LEDGER, type: layer, name: Reconciliation ledger, status: pending}
+  - {id: L_GOLD, type: layer, name: Gold, status: pending}
+  # --- platform components (src/pipelineiq)
+  - {id: C_SETTINGS, type: component, name: settings.py, path: src/pipelineiq/settings.py, status: done}
+  - {id: C_CREDENTIALS, type: component, name: credentials.py (Vault loader), path: src/pipelineiq/credentials.py, status: done}
+  - {id: C_LLM, type: component, name: llm.py (LLMClient, Responses API), path: src/pipelineiq/llm.py, status: done}
+  - {id: C_READERS, type: component, name: readers.py (csv json parquet xlsx), path: src/pipelineiq/readers.py, status: done, note: read_ami_json hardcodes AMI shape}
+  - {id: C_OPS_STORE, type: component, name: ops_store.py, path: src/pipelineiq/ops_store.py, status: done}
+  - {id: C_LANDING, type: component, name: landing.py, path: src/pipelineiq/landing.py, status: done}
+  - {id: C_PROFILER, type: component, name: profiler.py (deterministic profile), path: src/pipelineiq/profiler.py, status: done}
+  - {id: C_MASKING, type: component, name: masking.py (MaskingGate), path: src/pipelineiq/masking.py, status: done}
+  - {id: C_GUARDED_LLM, type: component, name: guarded_llm.py, path: src/pipelineiq/guarded_llm.py, status: done}
+  - {id: C_RULEPACK, type: component, name: rulepack.py (loader and validation), path: src/pipelineiq/rulepack.py, status: done}
+  - {id: C_SIGNALS, type: component, name: profile_signals.py (S001..), path: src/pipelineiq/profile_signals.py, status: done}
+  - {id: C_INVENTORY, type: component, name: profile_inventory.py (T##, C###), path: src/pipelineiq/profile_inventory.py, status: done}
+  - {id: C_AGENT_BASE, type: component, name: agents/base.py (Agent, Tool, run_loop), path: src/pipelineiq/agents/base.py, status: done}
+  - {id: C_AGENT_SPEC, type: component, name: agents/agent_spec.py, path: src/pipelineiq/agents/agent_spec.py, status: done}
+  - {id: C_SPEC, type: component, name: spec.py (PipelineSpec), path: src/pipelineiq/spec.py, status: pending}
+  - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: pending}
+  - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
+  - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
+  # --- agents
+  - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
+  - {id: A_PLANNER, type: agent, name: Planner agent, status: pending}
+  - {id: A_CODEGEN, type: agent, name: Code Generator, status: pending}
+  - {id: A_TESTGEN, type: agent, name: Test Generator, status: pending}
+  - {id: A_REVIEWER, type: agent, name: Reviewer (static checks + sandbox), status: pending}
+  - {id: A_HEALER, type: agent, name: Self-Healing agent, status: pending}
+  - {id: A_REPORTER, type: agent, name: Reporter, status: pending}
+  - {id: A_INSIGHTS, type: agent, name: Insights agent (charts on request), status: pending}
+  # --- config
+  - {id: CFG_PACK_UTIL, type: config, name: rulepacks/utilities_smart_meter, path: rulepacks/utilities_smart_meter/, files: rule_pack.yaml domain_brief.md pii_policy.yaml}
+  - {id: CFG_PACK_TELECOM, type: config, name: telecom_min proof pack (test fixture), path: tests/fixtures/rulepacks/telecom_min/}
+  - {id: CFG_AGENT_DEFS, type: config, name: agents/definitions/*.md (profiler.md, _protocol.md)}
+  - {id: CFG_ENV, type: config, name: scripts/env.sh and .env (DB passwords, VAULT_ADDR, VAULT_TOKEN)}
+  # --- data assets
+  - {id: D_SOURCES, type: data_asset, name: 4 source extracts (MDM csv, AMI json, voltage parquet, field xlsx), path: data/synthetic/utilities_smart_meter_v1/source_extracts/}
+  - {id: D_REFERENCE, type: data_asset, name: reference data (customer_master, tariff_master, customer_tariff)}
+  - {id: D_ANSWER_KEY, type: data_asset, name: ground_truth/ (answer key; agents must never see), path: data/synthetic/utilities_smart_meter_v1/ground_truth/}
+  - {id: D_MANIFEST, type: data_asset, name: dataset_manifest.json (counts, sha256)}
+  - {id: D_LANDING_FILES, type: data_asset, name: data/lake/landing/run_id=*}
+  - {id: D_PROFILE_JSON, type: data_asset, name: data/lake/profile/run_id=*/profile.json}
+  - {id: D_FINDINGS_JSON, type: data_asset, name: data/lake/findings/run_id=*/findings.json}
+  - {id: D_DEBUG, type: data_asset, name: data/lake/debug/run_id=*/*_transcript.txt}
+  - {id: D_SPEC_JSON, type: data_asset, name: data/lake/spec/run_id=*/pipeline_spec(.approved).json, status: pending}
+  # --- ops database tables
+  - {id: T_PIPELINE_RUN, type: db_table, name: pipeline_run}
+  - {id: T_FILE_REGISTRY, type: db_table, name: source_file_registry}
+  - {id: T_PROMPT_AUDIT, type: db_table, name: prompt_audit_log}
+  - {id: T_AGENT_ACTIONS, type: db_table, name: agent_action_log}
+  - {id: T_APPROVAL, type: db_table, name: approval_request, status: pending}
+  - {id: T_LEDGER, type: db_table, name: reconciliation_ledger, status: pending}
+  - {id: T_QUARANTINE_IDX, type: db_table, name: quarantine index, status: pending}
+  # --- scripts
+  - {id: S_INIT_DB, type: script, name: scripts/ops/init_ops_db.py}
+  - {id: S_LAND_PROFILE, type: script, name: scripts/pipeline/run_landing_and_profile.py}
+  - {id: S_RUN_PROFILER, type: script, name: scripts/pipeline/run_profiler_agent.py}
+  - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
+  - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
+  - {id: S_RENDER_KG, type: script, name: scripts/dev/render_knowledge_graph.py}
+  # --- external
+  - {id: X_VAULT, type: external, name: HashiCorp Vault dev server (in-memory, KV v2 secret/llm)}
+  - {id: X_FOUNDRY, type: external, name: Azure AI Foundry, model gpt-6-luna (OpenAI v1 Responses API)}
+  - {id: X_POSTGRES, type: external, name: PostgreSQL 16 db pipelineiq_ops}
+  - {id: X_AIRFLOW, type: external, name: Airflow 3.3.2 (installed, no DAG yet)}
+  - {id: X_PRESIDIO, type: external, name: Presidio + spaCy en_core_web_sm}
+  # --- decisions
+  - {id: DEC_MASK_CODE, type: decision, name: Masking is deterministic code, not an agent}
+  - {id: DEC_JSON_PROTOCOL, type: decision, name: Plain JSON tool protocol, no provider function calling}
+  - {id: DEC_IDS, type: decision, name: Agents answer with ids (T##/C###/S###), code resolves names}
+  - {id: DEC_SIGNALS, type: decision, name: Signal accounting - every signal becomes a finding or a reasoned dismissal}
+  - {id: DEC_CONFIDENCE_CODE, type: decision, name: Confidence computed by code, never by the LLM}
+  - {id: DEC_DEV_VAULT, type: decision, name: Dev-mode Vault, re-seed secret each start}
+  - {id: DEC_COPILOT_VS_RUNTIME, type: decision, name: Copilot/Claude build the project; runtime agents live in PipelineIQ code}
+  # --- steps
+  - {id: STEP_1, type: step, name: Step 1 platform runtime, status: done}
+  - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}
+  - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
+  - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: pending}
+  - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: pending}
+  - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
+edges:
+  - {from: D_SOURCES, to: C_LANDING, rel: input_of}
+  - {from: D_REFERENCE, to: C_LANDING, rel: input_of}
+  - {from: D_MANIFEST, to: C_LANDING, rel: verifies_checksums_of}
+  - {from: C_LANDING, to: D_LANDING_FILES, rel: writes}
+  - {from: C_LANDING, to: T_PIPELINE_RUN, rel: writes}
+  - {from: C_LANDING, to: T_FILE_REGISTRY, rel: writes}
+  - {from: C_LANDING, to: L_LANDING, rel: implements}
+  - {from: C_READERS, to: C_PROFILER, rel: used_by}
+  - {from: D_LANDING_FILES, to: C_PROFILER, rel: input_of}
+  - {from: C_PROFILER, to: D_PROFILE_JSON, rel: writes}
+  - {from: C_PROFILER, to: L_PROFILE, rel: implements}
+  - {from: C_MASKING, to: C_PROFILER, rel: masks_samples_for}
+  - {from: C_MASKING, to: C_GUARDED_LLM, rel: masks_prompts_for}
+  - {from: CFG_PACK_UTIL, to: C_MASKING, rel: configures (pii_policy.yaml, known entities)}
+  - {from: D_REFERENCE, to: C_MASKING, rel: source_of_known_entities}
+  - {from: X_PRESIDIO, to: C_MASKING, rel: powers}
+  - {from: X_VAULT, to: C_CREDENTIALS, rel: provides_secret}
+  - {from: C_CREDENTIALS, to: C_LLM, rel: configures}
+  - {from: C_LLM, to: X_FOUNDRY, rel: calls}
+  - {from: C_LLM, to: C_GUARDED_LLM, rel: wrapped_by}
+  - {from: C_GUARDED_LLM, to: T_PROMPT_AUDIT, rel: logs}
+  - {from: C_GUARDED_LLM, to: T_AGENT_ACTIONS, rel: logs}
+  - {from: C_OPS_STORE, to: X_POSTGRES, rel: writes}
+  - {from: C_GUARDED_LLM, to: C_AGENT_BASE, rel: used_by}
+  - {from: C_AGENT_SPEC, to: C_AGENT_BASE, rel: loads_definitions_for}
+  - {from: CFG_AGENT_DEFS, to: C_AGENT_SPEC, rel: input_of}
+  - {from: C_AGENT_BASE, to: A_PROFILER, rel: base_of}
+  - {from: D_PROFILE_JSON, to: A_PROFILER, rel: input_of}
+  - {from: C_SIGNALS, to: A_PROFILER, rel: supplies_signals}
+  - {from: C_INVENTORY, to: A_PROFILER, rel: supplies_ids}
+  - {from: CFG_PACK_UTIL, to: A_PROFILER, rel: supplies_domain_brief}
+  - {from: A_PROFILER, to: D_FINDINGS_JSON, rel: writes}
+  - {from: A_PROFILER, to: D_DEBUG, rel: writes_on_failure}
+  - {from: C_RULEPACK, to: CFG_PACK_UTIL, rel: loads_and_validates}
+  - {from: C_RULEPACK, to: CFG_PACK_TELECOM, rel: loads_and_validates}
+  - {from: D_FINDINGS_JSON, to: A_PLANNER, rel: input_of}
+  - {from: CFG_PACK_UTIL, to: A_PLANNER, rel: input_of}
+  - {from: A_PLANNER, to: C_SPEC, rel: produces}
+  - {from: C_SPEC, to: D_SPEC_JSON, rel: saved_as}
+  - {from: C_CONFIDENCE, to: A_PLANNER, rel: scores_decisions_of}
+  - {from: C_CONFIDENCE, to: T_APPROVAL, rel: creates_requests}
+  - {from: D_SPEC_JSON, to: A_CODEGEN, rel: input_of}
+  - {from: A_CODEGEN, to: L_BRONZE, rel: generates_code_for}
+  - {from: A_CODEGEN, to: L_SILVER, rel: generates_code_for}
+  - {from: A_CODEGEN, to: L_GOLD, rel: generates_code_for}
+  - {from: D_SPEC_JSON, to: A_TESTGEN, rel: input_of}
+  - {from: CFG_PACK_UTIL, to: A_TESTGEN, rel: input_of}
+  - {from: A_TESTGEN, to: A_REVIEWER, rel: tests_run_by}
+  - {from: A_CODEGEN, to: A_REVIEWER, rel: code_checked_by}
+  - {from: C_SANDBOX, to: A_REVIEWER, rel: used_by}
+  - {from: A_REVIEWER, to: A_HEALER, rel: failures_go_to}
+  - {from: A_HEALER, to: A_CODEGEN, rel: patches_output_of}
+  - {from: L_BRONZE, to: L_SILVER, rel: feeds}
+  - {from: L_SILVER, to: L_LEDGER, rel: feeds}
+  - {from: L_LEDGER, to: L_GOLD, rel: gates}
+  - {from: L_LEDGER, to: T_LEDGER, rel: writes}
+  - {from: L_LEDGER, to: P_RECONCILE, rel: enforces}
+  - {from: C_EVALUATOR, to: D_ANSWER_KEY, rel: reads_only_here}
+  - {from: C_EVALUATOR, to: L_SILVER, rel: scores}
+  - {from: D_ANSWER_KEY, to: A_CODEGEN, rel: FORBIDDEN_input}
+  - {from: D_ANSWER_KEY, to: A_TESTGEN, rel: FORBIDDEN_input}
+  - {from: A_REPORTER, to: L_LEDGER, rel: summarises}
+  - {from: A_INSIGHTS, to: L_GOLD, rel: reads_aggregates_of}
+  - {from: P_NO_BULK_TO_LLM, to: C_MASKING, rel: enforced_by}
+  - {from: P_NEUTRAL_SRC, to: CFG_PACK_TELECOM, rel: proved_by}
+  - {from: DEC_MASK_CODE, to: C_MASKING, rel: explains}
+  - {from: DEC_JSON_PROTOCOL, to: C_AGENT_BASE, rel: explains}
+  - {from: DEC_IDS, to: C_INVENTORY, rel: explains}
+  - {from: DEC_SIGNALS, to: C_SIGNALS, rel: explains}
+  - {from: DEC_CONFIDENCE_CODE, to: C_CONFIDENCE, rel: explains}
+  - {from: DEC_DEV_VAULT, to: S_SEED_VAULT, rel: explains}
+  - {from: S_INIT_DB, to: X_POSTGRES, rel: applies_schema_to}
+  - {from: S_LAND_PROFILE, to: C_LANDING, rel: runs}
+  - {from: S_RUN_PROFILER, to: A_PROFILER, rel: runs}
+  - {from: STEP_1, to: STEP_2, rel: next}
+  - {from: STEP_2, to: STEP_3, rel: next}
+  - {from: STEP_3, to: STEP_4, rel: next}
+  - {from: STEP_4, to: STEP_5, rel: next}
+  - {from: STEP_5, to: STEP_6, rel: next}

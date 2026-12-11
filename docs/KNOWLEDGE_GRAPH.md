@@ -1,0 +1,298 @@
+# PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
+
+Updated: 2026-12-11. Nodes: 82, edges: 79.
+
+```mermaid
+flowchart LR
+  subgraph layers[Data layers]
+    L_LANDING["Landing"]
+    L_PROFILE["Profile"]
+    L_BRONZE["Bronze"]
+    L_SILVER["Silver + Quarantine"]
+    L_LEDGER["Reconciliation ledger"]
+    L_GOLD["Gold"]
+  end
+  subgraph components[Platform components]
+    C_SETTINGS["settings.py"]
+    C_CREDENTIALS["credentials.py  Vault loader"]
+    C_LLM["llm.py  LLMClient"]
+    C_READERS["readers.py  csv json parquet xlsx"]
+    C_OPS_STORE["ops_store.py"]
+    C_LANDING["landing.py"]
+    C_PROFILER["profiler.py  deterministic profile"]
+    C_MASKING["masking.py  MaskingGate"]
+    C_GUARDED_LLM["guarded_llm.py"]
+    C_RULEPACK["rulepack.py  loader and validation"]
+    C_SIGNALS["profile_signals.py  S001.."]
+    C_INVENTORY["profile_inventory.py  T##"]
+    C_AGENT_BASE["agents/base.py  Agent"]
+    C_AGENT_SPEC["agents/agent_spec.py"]
+    C_SPEC["spec.py  PipelineSpec"]
+    C_CONFIDENCE["confidence.py"]
+    C_SANDBOX["sandbox runner"]
+    C_EVALUATOR["evaluator  scores vs answer key"]
+  end
+  subgraph agents[Agents]
+    A_PROFILER["Profiler agent"]
+    A_PLANNER["Planner agent"]
+    A_CODEGEN["Code Generator"]
+    A_TESTGEN["Test Generator"]
+    A_REVIEWER["Reviewer  static checks + sandbox"]
+    A_HEALER["Self-Healing agent"]
+    A_REPORTER["Reporter"]
+    A_INSIGHTS["Insights agent  charts on request"]
+  end
+  subgraph data_assets[Data assets]
+    D_SOURCES["4 source extracts  MDM csv"]
+    D_REFERENCE["reference data  customer_master"]
+    D_ANSWER_KEY["ground_truth/  answer key; agents must never see"]
+    D_MANIFEST["dataset_manifest.json  counts"]
+    D_LANDING_FILES["data/lake/landing/run_id=*"]
+    D_PROFILE_JSON["data/lake/profile/run_id=*/profile.json"]
+    D_FINDINGS_JSON["data/lake/findings/run_id=*/findings.json"]
+    D_DEBUG["data/lake/debug/run_id=*/*_transcript.txt"]
+    D_SPEC_JSON["data/lake/spec/run_id=*/pipeline_spec .approved .json"]
+  end
+  subgraph db_tables[Ops database tables]
+    T_PIPELINE_RUN["pipeline_run"]
+    T_FILE_REGISTRY["source_file_registry"]
+    T_PROMPT_AUDIT["prompt_audit_log"]
+    T_AGENT_ACTIONS["agent_action_log"]
+    T_APPROVAL["approval_request"]
+    T_LEDGER["reconciliation_ledger"]
+    T_QUARANTINE_IDX["quarantine index"]
+  end
+  subgraph externals[External services]
+    X_VAULT["HashiCorp Vault dev server  in-memory"]
+    X_FOUNDRY["Azure AI Foundry"]
+    X_POSTGRES["PostgreSQL 16 db pipelineiq_ops"]
+    X_AIRFLOW["Airflow 3.3.2  installed"]
+    X_PRESIDIO["Presidio + spaCy en_core_web_sm"]
+  end
+  subgraph configs[Configuration]
+    CFG_PACK_UTIL["rulepacks/utilities_smart_meter"]
+    CFG_PACK_TELECOM["telecom_min proof pack  test fixture"]
+    CFG_AGENT_DEFS["agents/definitions/*.md  profiler.md"]
+    CFG_ENV["scripts/env.sh and .env  DB passwords"]
+  end
+  D_SOURCES -->|input_of| C_LANDING
+  D_REFERENCE -->|input_of| C_LANDING
+  D_MANIFEST -->|verifies_checksums_of| C_LANDING
+  C_LANDING -->|writes| D_LANDING_FILES
+  C_LANDING -->|writes| T_PIPELINE_RUN
+  C_LANDING -->|writes| T_FILE_REGISTRY
+  C_LANDING -->|implements| L_LANDING
+  C_READERS -->|used_by| C_PROFILER
+  D_LANDING_FILES -->|input_of| C_PROFILER
+  C_PROFILER -->|writes| D_PROFILE_JSON
+  C_PROFILER -->|implements| L_PROFILE
+  C_MASKING -->|masks_samples_for| C_PROFILER
+  C_MASKING -->|masks_prompts_for| C_GUARDED_LLM
+  CFG_PACK_UTIL -->|configures  pii_policy.yaml| C_MASKING
+  D_REFERENCE -->|source_of_known_entities| C_MASKING
+  X_PRESIDIO -->|powers| C_MASKING
+  X_VAULT -->|provides_secret| C_CREDENTIALS
+  C_CREDENTIALS -->|configures| C_LLM
+  C_LLM -->|calls| X_FOUNDRY
+  C_LLM -->|wrapped_by| C_GUARDED_LLM
+  C_GUARDED_LLM -->|logs| T_PROMPT_AUDIT
+  C_GUARDED_LLM -->|logs| T_AGENT_ACTIONS
+  C_OPS_STORE -->|writes| X_POSTGRES
+  C_GUARDED_LLM -->|used_by| C_AGENT_BASE
+  C_AGENT_SPEC -->|loads_definitions_for| C_AGENT_BASE
+  CFG_AGENT_DEFS -->|input_of| C_AGENT_SPEC
+  C_AGENT_BASE -->|base_of| A_PROFILER
+  D_PROFILE_JSON -->|input_of| A_PROFILER
+  C_SIGNALS -->|supplies_signals| A_PROFILER
+  C_INVENTORY -->|supplies_ids| A_PROFILER
+  CFG_PACK_UTIL -->|supplies_domain_brief| A_PROFILER
+  A_PROFILER -->|writes| D_FINDINGS_JSON
+  A_PROFILER -->|writes_on_failure| D_DEBUG
+  C_RULEPACK -->|loads_and_validates| CFG_PACK_UTIL
+  C_RULEPACK -->|loads_and_validates| CFG_PACK_TELECOM
+  D_FINDINGS_JSON -->|input_of| A_PLANNER
+  CFG_PACK_UTIL -->|input_of| A_PLANNER
+  A_PLANNER -->|produces| C_SPEC
+  C_SPEC -->|saved_as| D_SPEC_JSON
+  C_CONFIDENCE -->|scores_decisions_of| A_PLANNER
+  C_CONFIDENCE -->|creates_requests| T_APPROVAL
+  D_SPEC_JSON -->|input_of| A_CODEGEN
+  A_CODEGEN -->|generates_code_for| L_BRONZE
+  A_CODEGEN -->|generates_code_for| L_SILVER
+  A_CODEGEN -->|generates_code_for| L_GOLD
+  D_SPEC_JSON -->|input_of| A_TESTGEN
+  CFG_PACK_UTIL -->|input_of| A_TESTGEN
+  A_TESTGEN -->|tests_run_by| A_REVIEWER
+  A_CODEGEN -->|code_checked_by| A_REVIEWER
+  C_SANDBOX -->|used_by| A_REVIEWER
+  A_REVIEWER -->|failures_go_to| A_HEALER
+  A_HEALER -->|patches_output_of| A_CODEGEN
+  L_BRONZE -->|feeds| L_SILVER
+  L_SILVER -->|feeds| L_LEDGER
+  L_LEDGER -->|gates| L_GOLD
+  L_LEDGER -->|writes| T_LEDGER
+  C_EVALUATOR -->|reads_only_here| D_ANSWER_KEY
+  C_EVALUATOR -->|scores| L_SILVER
+  D_ANSWER_KEY -->|FORBIDDEN_input| A_CODEGEN
+  D_ANSWER_KEY -->|FORBIDDEN_input| A_TESTGEN
+  A_REPORTER -->|summarises| L_LEDGER
+  A_INSIGHTS -->|reads_aggregates_of| L_GOLD
+  style L_BRONZE stroke-dasharray: 5 5
+  style L_SILVER stroke-dasharray: 5 5
+  style L_LEDGER stroke-dasharray: 5 5
+  style L_GOLD stroke-dasharray: 5 5
+  style C_SPEC stroke-dasharray: 5 5
+  style C_CONFIDENCE stroke-dasharray: 5 5
+  style C_SANDBOX stroke-dasharray: 5 5
+  style C_EVALUATOR stroke-dasharray: 5 5
+  style A_PLANNER stroke-dasharray: 5 5
+  style A_CODEGEN stroke-dasharray: 5 5
+  style A_TESTGEN stroke-dasharray: 5 5
+  style A_REVIEWER stroke-dasharray: 5 5
+  style A_HEALER stroke-dasharray: 5 5
+  style A_REPORTER stroke-dasharray: 5 5
+  style A_INSIGHTS stroke-dasharray: 5 5
+  style D_SPEC_JSON stroke-dasharray: 5 5
+  style T_APPROVAL stroke-dasharray: 5 5
+  style T_LEDGER stroke-dasharray: 5 5
+  style T_QUARANTINE_IDX stroke-dasharray: 5 5
+```
+
+Dashed boxes are pending (not built yet).
+
+## Principles
+
+| id | name | status | path / note |
+|---|---|---|---|
+| P_AGENTS_BUILD | Agents write code; gates decide |  |  |
+| P_NO_BULK_TO_LLM | LLM never sees bulk or unmasked data |  |  |
+| P_GENERATE_ONCE | Generate once |  |  |
+| P_BLIND_TESTS | Test generator blind to code; code generator blind to answer key |  |  |
+| P_RECONCILE | landed = silver + quarantine |  |  |
+| P_NEUTRAL_SRC | src/ is domain-neutral; domain lives in rule packs |  |  |
+
+## Data layers
+
+| id | name | status | path / note |
+|---|---|---|---|
+| L_LANDING | Landing | done |  |
+| L_PROFILE | Profile | done |  |
+| L_BRONZE | Bronze | pending |  |
+| L_SILVER | Silver + Quarantine | pending |  |
+| L_LEDGER | Reconciliation ledger | pending |  |
+| L_GOLD | Gold | pending |  |
+
+## Platform components
+
+| id | name | status | path / note |
+|---|---|---|---|
+| C_SETTINGS | settings.py | done | src/pipelineiq/settings.py |
+| C_CREDENTIALS | credentials.py (Vault loader) | done | src/pipelineiq/credentials.py |
+| C_LLM | llm.py (LLMClient | done | src/pipelineiq/llm.py |
+| C_READERS | readers.py (csv json parquet xlsx) | done | src/pipelineiq/readers.py |
+| C_OPS_STORE | ops_store.py | done | src/pipelineiq/ops_store.py |
+| C_LANDING | landing.py | done | src/pipelineiq/landing.py |
+| C_PROFILER | profiler.py (deterministic profile) | done | src/pipelineiq/profiler.py |
+| C_MASKING | masking.py (MaskingGate) | done | src/pipelineiq/masking.py |
+| C_GUARDED_LLM | guarded_llm.py | done | src/pipelineiq/guarded_llm.py |
+| C_RULEPACK | rulepack.py (loader and validation) | done | src/pipelineiq/rulepack.py |
+| C_SIGNALS | profile_signals.py (S001..) | done | src/pipelineiq/profile_signals.py |
+| C_INVENTORY | profile_inventory.py (T## | done | src/pipelineiq/profile_inventory.py |
+| C_AGENT_BASE | agents/base.py (Agent | done | src/pipelineiq/agents/base.py |
+| C_AGENT_SPEC | agents/agent_spec.py | done | src/pipelineiq/agents/agent_spec.py |
+| C_SPEC | spec.py (PipelineSpec) | pending | src/pipelineiq/spec.py |
+| C_CONFIDENCE | confidence.py | pending | src/pipelineiq/confidence.py |
+| C_SANDBOX | sandbox runner | pending |  |
+| C_EVALUATOR | evaluator (scores vs answer key) | pending |  |
+
+## Agents
+
+| id | name | status | path / note |
+|---|---|---|---|
+| A_PROFILER | Profiler agent | done | src/pipelineiq/agents/profiler_agent.py |
+| A_PLANNER | Planner agent | pending |  |
+| A_CODEGEN | Code Generator | pending |  |
+| A_TESTGEN | Test Generator | pending |  |
+| A_REVIEWER | Reviewer (static checks + sandbox) | pending |  |
+| A_HEALER | Self-Healing agent | pending |  |
+| A_REPORTER | Reporter | pending |  |
+| A_INSIGHTS | Insights agent (charts on request) | pending |  |
+
+## Configuration
+
+| id | name | status | path / note |
+|---|---|---|---|
+| CFG_PACK_UTIL | rulepacks/utilities_smart_meter |  | rulepacks/utilities_smart_meter/ |
+| CFG_PACK_TELECOM | telecom_min proof pack (test fixture) |  | tests/fixtures/rulepacks/telecom_min/ |
+| CFG_AGENT_DEFS | agents/definitions/*.md (profiler.md |  |  |
+| CFG_ENV | scripts/env.sh and .env (DB passwords |  |  |
+
+## Data assets
+
+| id | name | status | path / note |
+|---|---|---|---|
+| D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
+| D_REFERENCE | reference data (customer_master |  |  |
+| D_ANSWER_KEY | ground_truth/ (answer key; agents must never see) |  | data/synthetic/utilities_smart_meter_v1/ground_truth/ |
+| D_MANIFEST | dataset_manifest.json (counts |  |  |
+| D_LANDING_FILES | data/lake/landing/run_id=* |  |  |
+| D_PROFILE_JSON | data/lake/profile/run_id=*/profile.json |  |  |
+| D_FINDINGS_JSON | data/lake/findings/run_id=*/findings.json |  |  |
+| D_DEBUG | data/lake/debug/run_id=*/*_transcript.txt |  |  |
+| D_SPEC_JSON | data/lake/spec/run_id=*/pipeline_spec(.approved).json | pending |  |
+
+## Ops database tables
+
+| id | name | status | path / note |
+|---|---|---|---|
+| T_PIPELINE_RUN | pipeline_run |  |  |
+| T_FILE_REGISTRY | source_file_registry |  |  |
+| T_PROMPT_AUDIT | prompt_audit_log |  |  |
+| T_AGENT_ACTIONS | agent_action_log |  |  |
+| T_APPROVAL | approval_request | pending |  |
+| T_LEDGER | reconciliation_ledger | pending |  |
+| T_QUARANTINE_IDX | quarantine index | pending |  |
+
+## Scripts
+
+| id | name | status | path / note |
+|---|---|---|---|
+| S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
+| S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
+| S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
+| S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
+| S_TEST_LLM | scripts/llm/test_llm.py |  |  |
+| S_RENDER_KG | scripts/dev/render_knowledge_graph.py |  |  |
+
+## External services
+
+| id | name | status | path / note |
+|---|---|---|---|
+| X_VAULT | HashiCorp Vault dev server (in-memory |  |  |
+| X_FOUNDRY | Azure AI Foundry |  |  |
+| X_POSTGRES | PostgreSQL 16 db pipelineiq_ops |  |  |
+| X_AIRFLOW | Airflow 3.3.2 (installed |  |  |
+| X_PRESIDIO | Presidio + spaCy en_core_web_sm |  |  |
+
+## Decisions
+
+| id | name | status | path / note |
+|---|---|---|---|
+| DEC_MASK_CODE | Masking is deterministic code |  |  |
+| DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |
+| DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |
+| DEC_SIGNALS | Signal accounting - every signal becomes a finding or a reasoned dismissal |  |  |
+| DEC_CONFIDENCE_CODE | Confidence computed by code |  |  |
+| DEC_DEV_VAULT | Dev-mode Vault |  |  |
+| DEC_COPILOT_VS_RUNTIME | Copilot/Claude build the project; runtime agents live in PipelineIQ code |  |  |
+
+## Build steps
+
+| id | name | status | path / note |
+|---|---|---|---|
+| STEP_1 | Step 1 platform runtime | done |  |
+| STEP_2 | Step 2 ops store landing profile masking | done |  |
+| STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
+| STEP_4 | Step 4 planner spec confidence approvals | pending |  |
+| STEP_5 | Step 5 generate-test-heal loop | pending |  |
+| STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |

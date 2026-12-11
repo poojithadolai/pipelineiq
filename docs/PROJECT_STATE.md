@@ -1,0 +1,56 @@
+# PipelineIQ - project state (last updated 2026-12-11)
+
+## Owner and context
+- Poojitha Dolai, Software Engineer Trainee at Techwave (Hyderabad). Hackathon: Nalora Forge AI Hackathon, Theme 1 (Accelerators for Client Use Cases), Agentic + Data Engineering. Use case: Utilities smart-meter data.
+- Preferences: accuracy over cost; avoid overengineering; professional production-style names; wants step-by-step commands. Limited LLM-assistant credits (GitHub Copilot credits ran out in the middle of Step 4, work continues with Claude).
+- Environment: WSL2 Ubuntu 24.04 on Windows, Python 3.12, venv `~/pipelineiq/.venv`, VS Code connected to WSL. Free-plan Claude chat sessions in the cloud cannot reach her files; she moves files by zip or paste.
+
+## Step status
+| Step | Content | Status | Evidence |
+|---|---|---|---|
+| 0 | Synthetic dataset toolkit (4 sources, reference data, answer key) | Done | 12/12 verifier checks, 19,451 records |
+| 1 | settings, Vault credentials, LLM client (Responses API), readers (4 formats) | Done | 19 tests; live LLM test passed |
+| 2 | ops store (Postgres), landing (checksums), deterministic profiler, masking gate | Done | 44 tests; 7 files landed, checksums match |
+| 3 | GuardedLLM, Agent base, Profiler agent, rule pack format, generality refactor, telecom fixture | Done | 91 tests |
+| 3b | Agent definitions as markdown, tool loop with JSON protocol | Done | 112 tests |
+| 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
+| 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
+| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | NOT DONE - interrupted when credits ran out; repo was restored to the end of Step 3d (verify with git status; remove partial leftovers only after asking the user) | spec in `docs/STEP_4_PLAN.md` |
+| 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Pending | |
+| 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
+
+## Architecture in one paragraph
+Landing copies source files untouched with sha256 and registers them. A deterministic profiler writes `profile.json` (statistics, observations, masked samples, cross-table relationships). The Profiler agent (tool loop over the profile, answers by ids) assigns a role to every column and reports findings, accounting for every deterministic signal. The Planner (Step 4) turns profile + findings + rule pack into a pipeline spec; low-confidence decisions need human approval. Code agents (Step 5) generate Bronze/Silver/Gold code, tests are generated separately, a sandbox reviewer runs them, a self-healing agent patches failures (max 3 tries). Generated code then runs deterministically on full data; the ledger must balance; the evaluator scores the output against the answer key, which no agent sees.
+
+## Key decisions and why
+- Masking is deterministic code (Presidio + customer-master known entities + column policy), never an agent: an agent would have to see PII first.
+- Agents use a plain JSON tool protocol (`{"action":"tool"...}` / `{"action":"final"...}`), not provider function-calling, because support on gpt-6-luna is unverified. No `json_object` response format either.
+- Agents answer with ids (T##, C###, S###) and never retype names; code resolves ids to names. Reason: a retyped column name failed a real run.
+- Signals + accounting: code detects data-quality signals; the agent must turn each into a finding or dismiss it with a reason of 20+ characters. Reason: the tool-using agent silently dropped missing_values and an invalid reference code.
+- Compaction: only the last 4 tool observations stay in full. Large tool results are capped with a truncation marker.
+- Human gates: approval for low-confidence spec decisions (gate 1) and for failed or rule-changing fixes (gate 2). Confidence is computed by code, never reported by the LLM.
+- Vault runs in dev mode (in-memory): the secret must be re-seeded every time Vault starts. Production would use a persistent Vault.
+- Postgres `pipelineiq_ops` holds run log, file registry, prompt audit, agent action log (and later approvals, ledger, quarantine index); layer data lives as Parquet/JSON files under `STORAGE_ROOT` (`data/lake/`).
+
+## Dataset essentials (see docs/PROJECT_CONTEXT.md section 7 for everything)
+20 meters x 480 half-hours (2013-03-27..04-05), tariff change 2013-04-01. 19,451 landed = 18,511 silver + 940 quarantine. Quarantine: MISSING_VALUE 718, DUP_EXACT 108, ORPHAN_METER 30, DUP_CONFLICT 20, BAD_TIMESTAMP 13, NEG_CONSUMPTION 13, OUTLIER_SPIKE 13, RETIRED_METER_READING 10, VOLTAGE_OUT_OF_RANGE 10, REGISTER_DECREASE 2, INVALID_TARIFF_CODE 2, UNKNOWN_CUSTOMER 1. Corrective flags: UNIT_CONVERTED 48, SCHEMA_MAPPED 48, DATE_PARSED 3, PII_MASKED 14. MDM CSV timestamps mark interval END (shift back 30 min); AMI JSON and voltage mark interval START; one JSON batch is in Wh; 48 JSON readings use drifted field names (ts/value vs timestamp/kwh).
+
+## Known gaps and limitations
+- `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.
+- Profile relationship discovery requires a near-unique target column, so `customer_tariff.tariff_code` -> `tariff_master.tariff_code` (versioned table) is not detected. Fix is item 0 of Step 4.
+- The Profiler flags blank open-ended dates (effective_to, RemovedAt) as missing_values; fix is item 0b of Step 4 (domain brief sentence).
+- Masking over-masks some harmless words (e.g. "Meter" at the start of a note); safe direction, low priority.
+- The profile stage measures no PII recall; the evaluator will later score masking against `pii_ground_truth.csv`.
+- Gold charge on incomplete days is computed on available intervals; the scorecard must show completeness.
+
+## Runbook (WSL, from `~/pipelineiq`)
+- Terminal 1 (leave running): `source scripts/env.sh` then `vault server -dev -dev-root-token-id="$VAULT_TOKEN" -dev-listen-address=127.0.0.1:8200`. If port 8200 is already in use, a Vault is already running: reuse it.
+- Terminal 2: `sudo service postgresql start` (background service, no terminal needed), `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh` (asks for endpoint, key, model; endpoint is the Foundry resource URL without /openai/v1), then run scripts.
+- Tests: `source scripts/env.sh && pytest -q` (the Postgres integration test skips if the DB is unreachable).
+- Pipeline scripts: `python scripts/ops/init_ops_db.py`, `python scripts/pipeline/run_landing_and_profile.py`, `python scripts/pipeline/run_profiler_agent.py` (real LLM; about 70k tokens).
+- Do not use placeholder commands like `vault kv put ... <endpoint>`; Copilot printed those and they fail.
+- Zone.Identifier files appear when dragging files from Windows into WSL; delete with `find ~/pipelineiq -name "*Zone.Identifier" -delete`.
+
+## Open items
+- Confirm git history: a commit "Step 3b-3d ..." should exist; `.env`, `.venv`, `data/lake`, `airflow_home` must stay out of git.
+- Airflow 3.3.2 is installed but no DAG exists yet; keep it stopped until Step 6 (memory).
