@@ -98,14 +98,14 @@ class Registry:
             return False
 
     def add(self, fp: str, code: str, tests: str, attempt: int, parent: int | None, table_id: str = "",
-            status: str = "generated") -> Version:
+            status: str = "generated", kind: str = "bronze", contract: str = CONTRACT_VERSION) -> Version:
         number = (self.versions(fp)[-1].number + 1) if self.versions(fp) else 1
         path = self._dir(fp) / f"v{number}"
         path.mkdir(parents=True, exist_ok=False)
         (path / "code.py").write_text(code, encoding="utf-8")
         (path / "tests.py").write_text(tests, encoding="utf-8")
         meta = {"sha256": sha256_text(code), "tests_sha256": sha256_text(tests), "attempt": attempt, "status": status,
-                "parent_version": parent, "table_id": table_id, "contract_version": CONTRACT_VERSION,
+                "parent_version": parent, "table_id": table_id, "kind": kind, "contract_version": contract,
                 "created_at": datetime.now(UTC).isoformat(timespec="seconds")}
         (path / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return Version(fp, number, path, meta)

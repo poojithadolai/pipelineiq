@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ MAX_OUTPUT_CHARS = 20_000
 MEMORY_BYTES = 8 * 1024**3
 MAX_FILE_BYTES = 1024**3
 RUNNER = Path(__file__).with_name("_runner.py")
+SILVER_RUNNER = Path(__file__).with_name("_runner_silver.py")
 CONFTEST = '''
 import json
 
@@ -135,3 +137,105 @@ def run_tests(tests: str, bronze_path: Path, landed: dict[str, Any], timeout: in
         return run_sandboxed(
             ["-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider", "--tb=short",
              f"--bronze={bronze_path}", "--landed=landed.json", "test_bronze.py"], work, timeout)
+
+
+SILVER_CONFTEST = '''
+import json
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption("--bundle", required=True)
+
+
+def _bundle(request):
+    return Path(request.config.getoption("--bundle"))
+
+
+@pytest.fixture(scope="session")
+def inputs(request):
+    folder = _bundle(request) / "inputs"
+    plan = json.loads((_bundle(request) / "plan.json").read_text(encoding="utf-8"))
+    return {s["table_id"]: pq.read_table(folder / (s["table_id"] + ".parquet")) for s in plan["sources"]}
+
+
+@pytest.fixture(scope="session")
+def refs(request):
+    return {p.stem: pq.read_table(p) for p in sorted((_bundle(request) / "refs").glob("*.parquet"))}
+
+
+@pytest.fixture(scope="session")
+def plan(request):
+    return json.loads((_bundle(request) / "plan.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def ctx(request):
+    return json.loads((_bundle(request) / "ctx.json").read_text(encoding="utf-8"))
+
+
+def _table(name):
+    @pytest.fixture(scope="session")
+    def fixture(request):
+        return pq.read_table(_bundle(request) / (name + ".parquet"))
+    return fixture
+
+
+silver = _table("silver")
+quarantine = _table("quarantine")
+silver_rerun = _table("silver_rerun")
+quarantine_rerun = _table("quarantine_rerun")
+'''
+OUTPUT_NAMES = ("silver", "quarantine")
+
+
+def write_bundle(bundle: Path, inputs: dict[str, Any], refs: dict[str, Any], plan: dict[str, Any],
+                 ctx: dict[str, Any]) -> Path:
+    """Materialise the Silver run inputs as Parquet and JSON files under ``bundle`` (replaced if present)."""
+    import pyarrow.parquet as pq
+
+    if bundle.exists():
+        shutil.rmtree(bundle)
+    (bundle / "inputs").mkdir(parents=True)
+    (bundle / "refs").mkdir()
+    for table_id, table in inputs.items():
+        pq.write_table(table, bundle / "inputs" / f"{table_id}.parquet")
+    for entity, table in refs.items():
+        pq.write_table(table, bundle / "refs" / f"{entity}.parquet")
+    (bundle / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (bundle / "ctx.json").write_text(json.dumps(ctx), encoding="utf-8")
+    return bundle
+
+
+def run_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+    """Run ``transform_silver`` on ``bundle`` and copy its output into the bundle.
+
+    ``out_prefix`` is the file-name suffix: "" gives ``silver.parquet`` and ``quarantine.parquet``, "_rerun" gives
+    ``silver_rerun.parquet`` and ``quarantine_rerun.parquet`` (the determinism re-run).
+    """
+    with tempfile.TemporaryDirectory(prefix="pipelineiq_sbx_") as tmp:
+        work = Path(tmp)
+        (work / "code.py").write_text(code, encoding="utf-8")
+        result = run_sandboxed([str(SILVER_RUNNER), "code.py", str(bundle), str(work / "out")], work, timeout)
+        if not result.ok:
+            return result
+        for name in OUTPUT_NAMES:
+            produced = work / "out" / f"{name}.parquet"
+            if not produced.is_file():
+                return SandboxResult(1, result.stdout, f"transform produced no {name} output", False)
+            shutil.copyfile(produced, bundle / f"{name}{out_prefix}.parquet")
+        return result
+
+
+def run_silver_tests(tests: str, bundle: Path, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+    """Run generated pytest tests against a bundle (fixtures inputs, refs, plan, ctx, silver, quarantine, *_rerun)."""
+    with tempfile.TemporaryDirectory(prefix="pipelineiq_sbx_") as tmp:
+        work = Path(tmp)
+        (work / "conftest.py").write_text(SILVER_CONFTEST, encoding="utf-8")
+        (work / "test_silver.py").write_text(tests, encoding="utf-8")
+        return run_sandboxed(
+            ["-m", "pytest", "-q", "--maxfail=3", "--no-header", "-p", "no:cacheprovider", "--tb=short",
+             f"--bundle={bundle}", "test_silver.py"], work, timeout)
