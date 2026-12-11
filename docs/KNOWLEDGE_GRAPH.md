@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 84, edges: 81.
+Updated: 2026-12-11. Nodes: 87, edges: 87.
 
 ```mermaid
 flowchart LR
@@ -29,8 +29,9 @@ flowchart LR
     C_AGENT_SPEC["agents/agent_spec.py"]
     C_EVIDENCE["evidence.py  verbatim quote checks"]
     C_APPROVAL_POLICY["ApprovalPolicy in rulepack.py + approval_policy in rule packs"]
-    C_SPEC["spec.py  PipelineSpec"]
+    C_SPEC["spec.py  PlannerOutput"]
     C_CONFIDENCE["confidence.py"]
+    C_SPEC_APPROVAL["spec_approval.py  decide"]
     C_SANDBOX["sandbox runner"]
     C_EVALUATOR["evaluator  scores vs answer key"]
   end
@@ -141,23 +142,22 @@ flowchart LR
   D_ANSWER_KEY -->|FORBIDDEN_input| A_TESTGEN
   A_REPORTER -->|summarises| L_LEDGER
   A_INSIGHTS -->|reads_aggregates_of| L_GOLD
+  C_SPEC_APPROVAL -->|reads_and_decides| T_APPROVAL
+  C_SPEC_APPROVAL -->|finalizes_to_approved| D_SPEC_JSON
+  A_PLANNER -->|opens_requests| T_APPROVAL
+  C_EVIDENCE -->|verifies_quotes_for| A_PLANNER
   style L_BRONZE stroke-dasharray: 5 5
   style L_SILVER stroke-dasharray: 5 5
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
-  style C_SPEC stroke-dasharray: 5 5
-  style C_CONFIDENCE stroke-dasharray: 5 5
   style C_SANDBOX stroke-dasharray: 5 5
   style C_EVALUATOR stroke-dasharray: 5 5
-  style A_PLANNER stroke-dasharray: 5 5
   style A_CODEGEN stroke-dasharray: 5 5
   style A_TESTGEN stroke-dasharray: 5 5
   style A_REVIEWER stroke-dasharray: 5 5
   style A_HEALER stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
-  style D_SPEC_JSON stroke-dasharray: 5 5
-  style T_APPROVAL stroke-dasharray: 5 5
   style T_LEDGER stroke-dasharray: 5 5
   style T_QUARANTINE_IDX stroke-dasharray: 5 5
 ```
@@ -206,8 +206,9 @@ Dashed boxes are pending (not built yet).
 | C_AGENT_SPEC | agents/agent_spec.py | done | src/pipelineiq/agents/agent_spec.py |
 | C_EVIDENCE | evidence.py (verbatim quote checks) | done | src/pipelineiq/evidence.py |
 | C_APPROVAL_POLICY | ApprovalPolicy in rulepack.py + approval_policy in rule packs | done | src/pipelineiq/rulepack.py |
-| C_SPEC | spec.py (PipelineSpec) | pending | src/pipelineiq/spec.py |
-| C_CONFIDENCE | confidence.py | pending | src/pipelineiq/confidence.py |
+| C_SPEC | spec.py (PlannerOutput | done | src/pipelineiq/spec.py |
+| C_CONFIDENCE | confidence.py | done | src/pipelineiq/confidence.py |
+| C_SPEC_APPROVAL | spec_approval.py (decide | done | src/pipelineiq/spec_approval.py |
 | C_SANDBOX | sandbox runner | pending |  |
 | C_EVALUATOR | evaluator (scores vs answer key) | pending |  |
 
@@ -216,7 +217,7 @@ Dashed boxes are pending (not built yet).
 | id | name | status | path / note |
 |---|---|---|---|
 | A_PROFILER | Profiler agent | done | src/pipelineiq/agents/profiler_agent.py |
-| A_PLANNER | Planner agent | pending |  |
+| A_PLANNER | Planner agent | done | src/pipelineiq/agents/planner_agent.py |
 | A_CODEGEN | Code Generator | pending |  |
 | A_TESTGEN | Test Generator | pending |  |
 | A_REVIEWER | Reviewer (static checks + sandbox) | pending |  |
@@ -245,7 +246,7 @@ Dashed boxes are pending (not built yet).
 | D_PROFILE_JSON | data/lake/profile/run_id=*/profile.json |  |  |
 | D_FINDINGS_JSON | data/lake/findings/run_id=*/findings.json |  |  |
 | D_DEBUG | data/lake/debug/run_id=*/*_transcript.txt |  |  |
-| D_SPEC_JSON | data/lake/spec/run_id=*/pipeline_spec(.approved).json | pending |  |
+| D_SPEC_JSON | data/lake/spec/run_id=*/pipeline_spec(.approved).json |  |  |
 
 ## Ops database tables
 
@@ -255,7 +256,7 @@ Dashed boxes are pending (not built yet).
 | T_FILE_REGISTRY | source_file_registry |  |  |
 | T_PROMPT_AUDIT | prompt_audit_log |  |  |
 | T_AGENT_ACTIONS | agent_action_log |  |  |
-| T_APPROVAL | approval_request | pending |  |
+| T_APPROVAL | approval_request |  |  |
 | T_LEDGER | reconciliation_ledger | pending |  |
 | T_QUARANTINE_IDX | quarantine index | pending |  |
 
@@ -266,6 +267,8 @@ Dashed boxes are pending (not built yet).
 | S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
 | S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
+| S_RUN_PLANNER | scripts/pipeline/run_planner.py |  |  |
+| S_APPROVALS | scripts/pipeline/approvals.py (list show approve reject change finalize) |  |  |
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |
 | S_RENDER_KG | scripts/dev/render_knowledge_graph.py |  |  |
@@ -299,6 +302,6 @@ Dashed boxes are pending (not built yet).
 | STEP_1 | Step 1 platform runtime | done |  |
 | STEP_2 | Step 2 ops store landing profile masking | done |  |
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
-| STEP_4 | Step 4 planner spec confidence approvals | partial | items 0/0b and approval_policy loader done but uncommitted |
+| STEP_4 | Step 4 planner spec confidence approvals | done | built and tested; first real run pending |
 | STEP_5 | Step 5 generate-test-heal loop | pending |  |
 | STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |

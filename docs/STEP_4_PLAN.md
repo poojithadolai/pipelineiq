@@ -1,6 +1,6 @@
 # Step 4 plan and roadmap
 
-Status: PARTIAL. Done (uncommitted): item 0, item 0b, ApprovalPolicy model + approval_policy in both rule packs (loader half of item 3). Remaining: items 1, 2, rest of 3, 4, 5. Implement exactly this, then stop.
+Status: IMPLEMENTED (165 passed, 1 skipped). Awaiting the first real LLM run and human review of the decisions.
 Do not run the real-LLM script yourself; the user runs it (needs Vault seeded).
 
 ## Step 4: Planner agent, pipeline spec, deterministic confidence, human approval gate

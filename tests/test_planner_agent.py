@@ -1,0 +1,272 @@
+import copy
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from conftest import FakeOps
+from test_agent_loop import ScriptedResponses
+
+from pipelineiq.agents.planner_agent import PlannerTools, build_spec, run_planner_agent, validate_plan
+from pipelineiq.credentials import LLMCredentials
+from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM
+from pipelineiq.llm import LLMClient
+from pipelineiq.profile_inventory import Inventory
+from pipelineiq.rulepack import Convention, load_rule_pack
+from pipelineiq.spec import PlannerOutput
+
+CREDS = LLMCredentials(endpoint="https://e", api_key="k", model="gpt-6-luna")
+FMT = "%Y-%m-%d %H:%M:%S%.f"
+BRIEF_QUOTE = "Every call must belong to a known subscriber."
+
+# telecom ids: T01 calls (C001 call_id, C002 subscriber_id, C003 call_start, C004 duration_sec, C005 exported_at),
+# T02 subscribers (C006 subscriber_id, C007 subscriber_name, C008 plan)
+PLAN: dict[str, Any] = {
+    "sources": [
+        {"table_id": "T01", "entity": "call_record",
+         "mappings": [{"column_id": "C002", "field": "call_record.subscriber_id"},
+                      {"column_id": "C003", "field": "call_record.call_start"},
+                      {"column_id": "C004", "field": "call_record.duration_sec"}],
+         "transformations": [{"op": "trim", "column_id": "C004"}, {"op": "cast_number", "column_id": "C004"},
+                             {"op": "parse_datetime", "column_id": "C003", "format": FMT, "decision_id": "D01"}]},
+        {"table_id": "T02", "entity": "subscriber",
+         "mappings": [{"column_id": "C006", "field": "subscriber.subscriber_id"},
+                      {"column_id": "C007", "field": "subscriber.subscriber_name"},
+                      {"column_id": "C008", "field": "subscriber.plan"}]},
+    ],
+    "rule_bindings": [
+        {"rule_id": "duration_present", "columns": {"call_record.duration_sec": ["C004"]}},
+        {"rule_id": "duration_non_negative", "columns": {"call_record.duration_sec": ["C004"]}},
+        {"rule_id": "subscriber_exists",
+         "columns": {"call_record.subscriber_id": ["C002"], "subscriber.subscriber_id": ["C006"]}},
+    ],
+    "decisions": [
+        {"id": "D01", "kind": "date_format", "summary": "Call start uses one timestamp format",
+         "chosen": FMT, "alternatives": [], "evidence_kind": "declared_in_data",
+         "evidence_refs": ["C003", f"value:C003={FMT}"]},
+        {"id": "D02", "kind": "timestamp_semantics", "summary": "Call start marks the start of the call",
+         "chosen": "call_start is the start", "alternatives": ["call_start is the end"],
+         "evidence_kind": "inferred", "evidence_refs": ["C003"]},
+        {"id": "D03", "kind": "reference_binding", "summary": "Calls belong to known subscribers",
+         "chosen": "call_record.subscriber_id references subscriber.subscriber_id", "alternatives": [],
+         "evidence_kind": "stated_in_domain_brief", "evidence_refs": [f'"{BRIEF_QUOTE}"']},
+    ],
+}
+
+
+def plan(mutate=None) -> dict[str, Any]:
+    out = copy.deepcopy(PLAN)
+    if mutate:
+        mutate(out)
+    return out
+
+
+def final(output: dict[str, Any]) -> dict[str, Any]:
+    return {"action": "final", "output": output}
+
+
+@pytest.fixture
+def setup(make_telecom_profile, telecom_settings, telecom_gate):
+    profile = make_telecom_profile().profile
+    findings = {"column_roles": [{"source_file": "calls.csv", "table": "data", "column": "duration_sec",
+                                  "inferred_role": "measurement", "rationale": "x"}],
+                "findings": [{"signal_ids": ["S001"], "source_file": "calls.csv", "table": "data",
+                              "column": "call_start", "issue_type": "invalid_dates", "evidence": "1 bad date",
+                              "proposed_treatment": "quarantine", "severity": "medium"}],
+                "dismissed_signals": []}
+    folder = telecom_settings.storage_root / "findings" / "run_id=run_t"
+    folder.mkdir(parents=True)
+    (folder / "findings.json").write_text(json.dumps(findings))
+    pack = load_rule_pack(telecom_settings.project_root / "rulepacks" / "telecom_min")
+
+    def build(*replies: Any) -> tuple[GuardedLLM, ScriptedResponses, FakeOps]:
+        fake, ops = ScriptedResponses(list(replies)), FakeOps()
+        llm = GuardedLLM(LLMClient(CREDS, client=SimpleNamespace(responses=fake)), telecom_gate, "run_t", "dsn", ops)
+        return llm, fake, ops
+
+    return profile, pack, build, telecom_settings
+
+
+def problems(setup, mutate) -> str:
+    profile, pack, _, _ = setup
+    return "; ".join(validate_plan(PlannerOutput.model_validate(plan(mutate)), profile, pack))
+
+
+def test_valid_plan_has_no_problems(setup) -> None:
+    assert problems(setup, None) == ""
+
+
+def test_unknown_ids_and_fields_are_rejected(setup) -> None:
+    def mutate(p):
+        p["sources"][0]["mappings"][0]["column_id"] = "C999"
+        p["sources"][1]["mappings"][2]["field"] = "subscriber.ghost"
+    text = problems(setup, mutate)
+    assert "unknown column_id 'C999'" in text and "valid column ids are C001..C008" in text
+    assert "'subscriber.ghost' is not a field of entity subscriber" in text
+
+
+def test_every_field_is_mapped_or_declared_absent(setup) -> None:
+    def mutate(p):
+        del p["sources"][1]["mappings"][2]
+    assert "neither mapped nor declared absent: ['subscriber.plan']" in problems(setup, mutate)
+
+    def declare_absent(p):
+        del p["sources"][1]["mappings"][2]
+        p["sources"][1]["absent_fields"] = ["subscriber.plan"]
+    assert problems(setup, declare_absent) == ""
+
+
+def test_every_table_has_exactly_one_source(setup) -> None:
+    assert "table T02 must appear exactly once (found 0)" in problems(setup, lambda p: p["sources"].pop())
+
+
+def test_unbound_rule_and_bad_binding_are_rejected(setup) -> None:
+    assert "rule subscriber_exists (entity call_record is present) is not bound" in problems(
+        setup, lambda p: p["rule_bindings"].pop())
+
+    def bad(p):
+        p["rule_bindings"][0]["columns"]["call_record.duration_sec"] = ["C003"]
+    assert "column C003 is not mapped to call_record.duration_sec" in problems(setup, bad)
+
+    def missing_ref_side(p):
+        p["rule_bindings"][2]["columns"].pop("subscriber.subscriber_id")
+    assert "no columns bound for subscriber.subscriber_id" in problems(setup, missing_ref_side)
+
+
+def test_datetime_format_must_be_detected_for_the_column(setup) -> None:
+    def mutate(p):
+        p["sources"][0]["transformations"][2]["format"] = "%d/%m/%Y"
+    assert "format '%d/%m/%Y' not detected for the column" in problems(setup, mutate)
+
+
+def test_shift_interval_needs_a_pack_interval_and_a_decision(setup) -> None:
+    def mutate(p):
+        p["sources"][0]["transformations"].append(
+            {"op": "shift_interval", "column_id": "C003", "minutes": -30, "decision_id": "D02"})
+    assert "rule pack declares no interval_minutes" in problems(setup, mutate)
+    with pytest.raises(ValueError, match="needs"):
+        PlannerOutput.model_validate(plan(lambda p: p["sources"][0]["transformations"].append(
+            {"op": "shift_interval", "column_id": "C003", "minutes": -30})))
+
+
+def test_shift_interval_must_be_a_multiple_of_the_interval(setup) -> None:
+    profile, pack, _, _ = setup
+    pack = pack.model_copy(update={"conventions": [Convention(id="grain", description="x", params={"interval_minutes": 30})]})
+
+    def shift(minutes):
+        def mutate(p):
+            p["sources"][0]["transformations"].append(
+                {"op": "shift_interval", "column_id": "C003", "minutes": minutes, "decision_id": "D02"})
+        return PlannerOutput.model_validate(plan(mutate))
+
+    assert validate_plan(shift(-30), profile, pack) == []
+    assert any("multiple of 30" in x for x in validate_plan(shift(-20), profile, pack))
+
+
+def test_unit_convert_needs_declared_source_or_inferred_decision(setup) -> None:
+    def convert(source=None):
+        def mutate(p):
+            p["decisions"].append({"id": "D04", "kind": "unit_handling", "summary": "s", "chosen": "c",
+                                   "evidence_kind": "stated_in_domain_brief", "evidence_refs": [f'"{BRIEF_QUOTE}"']})
+            p["sources"][0]["transformations"].append(
+                {"op": "unit_convert", "column_id": "C004", "factor": 0.001, "decision_id": "D04",
+                 "unit_source": source})
+        return mutate
+    assert "linked decision must have evidence_kind inferred" in problems(setup, convert())
+    assert "unknown unit_source 'C777'" in problems(setup, convert("C777"))
+    assert problems(setup, convert("C005")) == ""
+
+
+def test_decision_kind_must_match_the_transformation(setup) -> None:
+    def mutate(p):
+        p["sources"][0]["transformations"][2]["decision_id"] = "D03"
+    assert "decision D03 has kind reference_binding" in problems(setup, mutate)
+
+
+def test_evidence_is_checked_against_brief_and_profile(setup) -> None:
+    def quote(p):
+        p["decisions"][2]["evidence_refs"] = ['"Calls always belong to a subscriber."']
+    assert "quote is not verbatim" in problems(setup, quote)
+
+    def value(p):
+        p["decisions"][0]["evidence_refs"] = ["value:C003=%d/%m/%Y"]
+    assert "does not occur in the profile of C003" in problems(setup, value)
+
+    def undeclared(p):
+        p["decisions"][0]["evidence_refs"] = ["C003"]
+    assert "declared_in_data needs a value" in problems(setup, undeclared)
+
+    def unquoted(p):
+        p["decisions"][2]["evidence_refs"] = ["C002"]
+    assert "stated_in_domain_brief needs a verbatim quote" in problems(setup, unquoted)
+
+    def ghost(p):
+        p["decisions"][1]["evidence_refs"] = ["C555", "S999", "nonsense"]
+    text = problems(setup, ghost)
+    assert "unknown column id 'C555'" in text and "unknown signal id 'S999'" in text and "unrecognised" in text
+
+
+def test_tools_serve_findings_rule_pack_and_logical_fields(setup) -> None:
+    profile, pack, _, settings = setup
+    findings = json.loads((settings.storage_root / "findings" / "run_id=run_t" / "findings.json").read_text())
+    tools = PlannerTools(profile, findings, pack)
+    assert tools.get_findings()["findings"][0]["id"] == "C003"
+    assert tools.get_rule_pack_section("rules")[0]["id"] == "duration_present"
+    assert "call_record.call_start event_timestamp timestamp" in tools.list_logical_fields()
+    with pytest.raises(ValueError, match="unknown section"):
+        tools.get_rule_pack_section("nope")
+    assert {"get_findings", "get_rule_pack_section", "list_logical_fields", "get_relationships"} <= set(
+        tools.registry().names())
+
+
+def test_full_plan_on_the_telecom_fixture(setup) -> None:
+    profile, pack, build, settings = setup
+    llm, fake, ops = build(
+        {"action": "tool", "tool": "get_findings", "args": {}},
+        {"action": "tool", "tool": "get_rule_pack_section", "args": {"name": "rules"}},
+        final(plan()),
+    )
+    result = run_planner_agent(llm, settings, "run_t")
+    assert result.steps == 3
+    first = fake.calls[0]["input"]
+    assert "call_record.call_start event_timestamp timestamp" in first and "duration_present" in first
+    assert "C004 duration_sec number role=measurement" in first and "invalid_dates C003" in first
+    assert "Ann Lee" not in "".join(c["input"] for c in fake.calls)
+
+    by_id = {d.id: d for d in result.spec.decisions}
+    assert by_id["D01"].tier.value == "HIGH" and by_id["D01"].coverage == pytest.approx(23 / 24, abs=1e-5)
+    assert not by_id["D01"].approval_required
+    assert by_id["D02"].tier.value == "LOW" and by_id["D02"].approval_required  # inferred + policy
+    assert by_id["D03"].tier.value == "MEDIUM" and not by_id["D03"].approval_required
+    assert result.approval_ids == {"D02": 1} and ops.approvals[1]["status"] == "pending"
+    assert result.spec.targets == ["call_record", "subscriber"]
+
+    saved = json.loads(result.spec_path.read_text())
+    mapping = saved["sources"][0]["mappings"][0]
+    assert mapping["column"] == "subscriber_id" and saved["sources"][0]["source_file"] == "calls.csv"
+    assert saved["rule_bindings"][2]["column_names"]["subscriber.subscriber_id"] == ["subscribers.csv/data.subscriber_id"]
+    assert ops.actions[-1][1] == "save_spec"
+
+
+def test_invalid_plan_is_rejected_then_recovers(setup) -> None:
+    _, _, build, settings = setup
+    bad = plan(lambda p: p["rule_bindings"].pop())
+    llm, fake, _ = build(final(bad), final(plan()))
+    assert run_planner_agent(llm, settings, "run_t").steps == 2
+    assert "rule subscriber_exists" in fake.calls[1]["input"]
+
+
+def test_persistent_bad_plan_writes_no_spec_but_a_debug_transcript(setup) -> None:
+    _, _, build, settings = setup
+    bad = plan(lambda p: p["rule_bindings"].pop())
+    llm, _, ops = build(final(bad), final(bad))
+    with pytest.raises(AgentOutputError) as info:
+        run_planner_agent(llm, settings, "run_t")
+    assert not (settings.storage_root / "spec").exists() and ops.approvals == {}
+    assert info.value.debug_path is not None  # type: ignore[attr-defined]
+
+
+def test_build_spec_resolves_inventory(setup) -> None:
+    profile, pack, _, _ = setup
+    spec = build_spec(PlannerOutput.model_validate(plan()), "run_t", pack, profile)
+    assert spec.rule_pack == "telecom_min" and Inventory(profile).column_id("calls.csv", "data", "call_start") == "C003"

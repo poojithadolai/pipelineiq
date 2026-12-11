@@ -113,3 +113,75 @@ def log_agent_action(
             (run_id, agent, action, Json(dict(detail)), outcome),
         )
         return int(cur.fetchone()[0])
+
+
+_APPROVAL_COLUMNS = (
+    "id, run_id, decision_id, summary, evidence, proposed, alternatives, status, decided_by, decided_at, "
+    "comment, final_choice"
+)
+
+
+def _approval_rows(cur: Any) -> list[dict[str, Any]]:
+    names = [c[0] for c in cur.description]
+    return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+
+
+def create_approval_request(
+    dsn: str, run_id: str, decision_id: str, summary: str, evidence: list[Any], proposed: Mapping[str, Any],
+    alternatives: list[Any],
+) -> int:
+    """Open an approval request; re-planning refreshes a still-pending one and never touches a decided one."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO approval_request (run_id, decision_id, summary, evidence, proposed, alternatives)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, decision_id) DO UPDATE SET
+                summary = EXCLUDED.summary, evidence = EXCLUDED.evidence,
+                proposed = EXCLUDED.proposed, alternatives = EXCLUDED.alternatives
+            WHERE approval_request.status = 'pending'
+            RETURNING id
+            """,
+            (run_id, decision_id, summary, Json(evidence), Json(dict(proposed)), Json(alternatives)),
+        )
+        row = cur.fetchone()
+        if row is None:  # already decided: keep the decision
+            cur.execute("SELECT id FROM approval_request WHERE run_id = %s AND decision_id = %s", (run_id, decision_id))
+            row = cur.fetchone()
+        return int(row[0])
+
+
+def list_approval_requests(dsn: str, run_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {_APPROVAL_COLUMNS} FROM approval_request "
+            "WHERE (%s::text IS NULL OR run_id = %s) AND (%s::text IS NULL OR status = %s) ORDER BY id",
+            (run_id, run_id, status, status),
+        )
+        return _approval_rows(cur)
+
+
+def get_approval_request(dsn: str, approval_id: int) -> dict[str, Any] | None:
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {_APPROVAL_COLUMNS} FROM approval_request WHERE id = %s", (approval_id,))
+        rows = _approval_rows(cur)
+        return rows[0] if rows else None
+
+
+def decide_approval(
+    dsn: str, approval_id: int, status: str, decided_by: str, comment: str | None, final_choice: str | None = None
+) -> dict[str, Any]:
+    """Record a human decision on a pending request; a request is decided once."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"""
+            UPDATE approval_request SET status = %s, decided_by = %s, decided_at = now(), comment = %s,
+                final_choice = %s
+            WHERE id = %s AND status = 'pending' RETURNING {_APPROVAL_COLUMNS}
+            """,
+            (status, decided_by, comment, final_choice, approval_id),
+        )
+        rows = _approval_rows(cur)
+    if not rows:
+        raise ValueError(f"approval request {approval_id} does not exist or is already decided")
+    return rows[0]

@@ -33,15 +33,16 @@ nodes:
   - {id: C_INVENTORY, type: component, name: profile_inventory.py (T##, C###), path: src/pipelineiq/profile_inventory.py, status: done}
   - {id: C_AGENT_BASE, type: component, name: agents/base.py (Agent, Tool, run_loop), path: src/pipelineiq/agents/base.py, status: done}
   - {id: C_AGENT_SPEC, type: component, name: agents/agent_spec.py, path: src/pipelineiq/agents/agent_spec.py, status: done}
-  - {id: C_EVIDENCE, type: component, name: evidence.py (verbatim quote checks), path: src/pipelineiq/evidence.py, status: done, note: uncommitted}
-  - {id: C_APPROVAL_POLICY, type: component, name: ApprovalPolicy in rulepack.py + approval_policy in rule packs, path: src/pipelineiq/rulepack.py, status: done, note: uncommitted; loader only}
-  - {id: C_SPEC, type: component, name: spec.py (PipelineSpec), path: src/pipelineiq/spec.py, status: pending}
-  - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: pending}
+  - {id: C_EVIDENCE, type: component, name: evidence.py (verbatim quote checks), path: src/pipelineiq/evidence.py, status: done}
+  - {id: C_APPROVAL_POLICY, type: component, name: ApprovalPolicy in rulepack.py + approval_policy in rule packs, path: src/pipelineiq/rulepack.py, status: done, note: consumed by confidence.py}
+  - {id: C_SPEC, type: component, name: spec.py (PlannerOutput, PipelineSpec, resolve_spec), path: src/pipelineiq/spec.py, status: done}
+  - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: done}
+  - {id: C_SPEC_APPROVAL, type: component, name: spec_approval.py (decide, finalize_spec), path: src/pipelineiq/spec_approval.py, status: done}
   - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
   - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
   # --- agents
   - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
-  - {id: A_PLANNER, type: agent, name: Planner agent, status: pending}
+  - {id: A_PLANNER, type: agent, name: Planner agent, path: src/pipelineiq/agents/planner_agent.py, definition: src/pipelineiq/agents/definitions/planner.md, status: done, note: not yet run against the real LLM}
   - {id: A_CODEGEN, type: agent, name: Code Generator, status: pending}
   - {id: A_TESTGEN, type: agent, name: Test Generator, status: pending}
   - {id: A_REVIEWER, type: agent, name: Reviewer (static checks + sandbox), status: pending}
@@ -62,19 +63,21 @@ nodes:
   - {id: D_PROFILE_JSON, type: data_asset, name: data/lake/profile/run_id=*/profile.json}
   - {id: D_FINDINGS_JSON, type: data_asset, name: data/lake/findings/run_id=*/findings.json}
   - {id: D_DEBUG, type: data_asset, name: data/lake/debug/run_id=*/*_transcript.txt}
-  - {id: D_SPEC_JSON, type: data_asset, name: data/lake/spec/run_id=*/pipeline_spec(.approved).json, status: pending}
+  - {id: D_SPEC_JSON, type: data_asset, name: data/lake/spec/run_id=*/pipeline_spec(.approved).json}
   # --- ops database tables
   - {id: T_PIPELINE_RUN, type: db_table, name: pipeline_run}
   - {id: T_FILE_REGISTRY, type: db_table, name: source_file_registry}
   - {id: T_PROMPT_AUDIT, type: db_table, name: prompt_audit_log}
   - {id: T_AGENT_ACTIONS, type: db_table, name: agent_action_log}
-  - {id: T_APPROVAL, type: db_table, name: approval_request, status: pending}
+  - {id: T_APPROVAL, type: db_table, name: approval_request}
   - {id: T_LEDGER, type: db_table, name: reconciliation_ledger, status: pending}
   - {id: T_QUARANTINE_IDX, type: db_table, name: quarantine index, status: pending}
   # --- scripts
   - {id: S_INIT_DB, type: script, name: scripts/ops/init_ops_db.py}
   - {id: S_LAND_PROFILE, type: script, name: scripts/pipeline/run_landing_and_profile.py}
   - {id: S_RUN_PROFILER, type: script, name: scripts/pipeline/run_profiler_agent.py}
+  - {id: S_RUN_PLANNER, type: script, name: scripts/pipeline/run_planner.py}
+  - {id: S_APPROVALS, type: script, name: scripts/pipeline/approvals.py (list show approve reject change finalize)}
   - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
   - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
   - {id: S_RENDER_KG, type: script, name: scripts/dev/render_knowledge_graph.py}
@@ -96,7 +99,7 @@ nodes:
   - {id: STEP_1, type: step, name: Step 1 platform runtime, status: done}
   - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
-  - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: partial, note: items 0/0b and approval_policy loader done but uncommitted}
+  - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: done, note: built and tested; first real run pending}
   - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: pending}
   - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
 edges:
@@ -176,6 +179,12 @@ edges:
   - {from: S_INIT_DB, to: X_POSTGRES, rel: applies_schema_to}
   - {from: S_LAND_PROFILE, to: C_LANDING, rel: runs}
   - {from: S_RUN_PROFILER, to: A_PROFILER, rel: runs}
+  - {from: S_RUN_PLANNER, to: A_PLANNER, rel: runs}
+  - {from: S_APPROVALS, to: C_SPEC_APPROVAL, rel: runs}
+  - {from: C_SPEC_APPROVAL, to: T_APPROVAL, rel: reads_and_decides}
+  - {from: C_SPEC_APPROVAL, to: D_SPEC_JSON, rel: finalizes_to_approved}
+  - {from: A_PLANNER, to: T_APPROVAL, rel: opens_requests}
+  - {from: C_EVIDENCE, to: A_PLANNER, rel: verifies_quotes_for}
   - {from: STEP_1, to: STEP_2, rel: next}
   - {from: STEP_2, to: STEP_3, rel: next}
   - {from: STEP_3, to: STEP_4, rel: next}

@@ -15,12 +15,12 @@
 | 3b | Agent definitions as markdown, tool loop with JSON protocol | Done | 112 tests |
 | 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
 | 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
-| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | PARTIAL - items 0, 0b and the approval_policy loader (part of 3) exist as UNCOMMITTED changes in the working tree (131 passed, 1 skipped). Not started: spec.py, planner agent, confidence.py, approval_request table, approvals/run_planner scripts | spec in `docs/STEP_4_PLAN.md` |
+| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | Built, awaiting first real LLM run | 165 passed, 1 skipped (scripted fake LLM, telecom plan end to end, Postgres approval test). Real run not yet done: user runs `run_planner.py` and reviews decisions BEFORE approving |
 | 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Pending | |
 | 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
 ## Architecture in one paragraph
-Landing copies source files untouched with sha256 and registers them. A deterministic profiler writes `profile.json` (statistics, observations, masked samples, cross-table relationships). The Profiler agent (tool loop over the profile, answers by ids) assigns a role to every column and reports findings, accounting for every deterministic signal. The Planner (Step 4) turns profile + findings + rule pack into a pipeline spec; low-confidence decisions need human approval. Code agents (Step 5) generate Bronze/Silver/Gold code, tests are generated separately, a sandbox reviewer runs them, a self-healing agent patches failures (max 3 tries). Generated code then runs deterministically on full data; the ledger must balance; the evaluator scores the output against the answer key, which no agent sees.
+Landing copies source files untouched with sha256 and registers them. A deterministic profiler writes `profile.json` (statistics, observations, masked samples, cross-table relationships). The Profiler agent (tool loop over the profile, answers by ids) assigns a role to every column and reports findings, accounting for every deterministic signal. The Planner (Step 4, built) turns profile + findings + rule pack into a pipeline spec; low-confidence decisions need human approval. Code agents (Step 5) generate Bronze/Silver/Gold code, tests are generated separately, a sandbox reviewer runs them, a self-healing agent patches failures (max 3 tries). Generated code then runs deterministically on full data; the ledger must balance; the evaluator scores the output against the answer key, which no agent sees.
 
 ## Key decisions and why
 - Masking is deterministic code (Presidio + customer-master known entities + column policy), never an agent: an agent would have to see PII first.
@@ -35,9 +35,16 @@ Landing copies source files untouched with sha256 and registers them. A determin
 ## Dataset essentials (see docs/PROJECT_CONTEXT.md section 7 for everything)
 20 meters x 480 half-hours (2013-03-27..04-05), tariff change 2013-04-01. 19,451 landed = 18,511 silver + 940 quarantine. Quarantine: MISSING_VALUE 718, DUP_EXACT 108, ORPHAN_METER 30, DUP_CONFLICT 20, BAD_TIMESTAMP 13, NEG_CONSUMPTION 13, OUTLIER_SPIKE 13, RETIRED_METER_READING 10, VOLTAGE_OUT_OF_RANGE 10, REGISTER_DECREASE 2, INVALID_TARIFF_CODE 2, UNKNOWN_CUSTOMER 1. Corrective flags: UNIT_CONVERTED 48, SCHEMA_MAPPED 48, DATE_PARSED 3, PII_MASKED 14. MDM CSV timestamps mark interval END (shift back 30 min); AMI JSON and voltage mark interval START; one JSON batch is in Wh; 48 JSON readings use drifted field names (ts/value vs timestamp/kwh).
 
+## Step 4 design notes
+- Planner answers with ids (`PlannerOutput`: sources per table, rule_bindings, decisions). `validate_plan` (planner_agent.py) rejects unknown ids/fields, unmapped fields not declared absent, unbound pack rules, undetected datetime formats, bad shift multiples, unit_convert without a declared unit or inferred decision, wrong decision kinds, unverifiable evidence (quotes checked against brief + rule pack text, `value:<id>=<text>` checked against the profile).
+- `confidence.py` tier = min(evidence tier, coverage tier, competing-alternatives tier, undeclared cap for timestamp/unit). Approval needed when tier is in `approval_tiers` or kind is in `always_require_when_not_declared` and not declared in data.
+- Approval flow: `run_planner.py` saves `spec/run_id=<id>/pipeline_spec.json` and opens `approval_request` rows; `approvals.py list|show|approve|reject|change|finalize`; `finalize_spec` (spec_approval.py) writes `pipeline_spec.approved.json` with content hash and approvers only when no required decision is pending/rejected. Re-planning refreshes pending requests, never decided ones.
+- A `change` records the chosen alternative text in the decision; it does NOT rewrite transformations. If a changed choice affects a transformation, re-run the planner.
+
 ## Known gaps and limitations
 - `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.
-- Step 4 items 0 (relationships to versioned/keyed tables, profiler.py) and 0b (domain brief blank-date sentence, profiler.md, verbatim-quote check in evidence.py) are implemented but uncommitted; not yet verified with a real LLM run.
+- Step 4 (incl. items 0 and 0b) is not yet verified with a real LLM run. Expected: MDM CSV timestamp (END, shift -30 min) is an approval-required timestamp_semantics decision; the Wh batch is a declared unit and HIGH.
+- Nested JSON fields without a column id (e.g. batch `unit`) can only be cited as `value:T##=text`; the Planner may find unit_convert's `unit_source` awkward there (then it must mark the decision inferred).
 - Masking over-masks some harmless words (e.g. "Meter" at the start of a note); safe direction, low priority.
 - The profile stage measures no PII recall; the evaluator will later score masking against `pii_ground_truth.csv`.
 - Gold charge on incomplete days is computed on available intervals; the scorecard must show completeness.
@@ -46,11 +53,10 @@ Landing copies source files untouched with sha256 and registers them. A determin
 - Terminal 1 (leave running): `source scripts/env.sh` then `vault server -dev -dev-root-token-id="$VAULT_TOKEN" -dev-listen-address=127.0.0.1:8200`. If port 8200 is already in use, a Vault is already running: reuse it.
 - Terminal 2: `sudo service postgresql start` (background service, no terminal needed), `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh` (asks for endpoint, key, model; endpoint is the Foundry resource URL without /openai/v1), then run scripts.
 - Tests: `source scripts/env.sh && pytest -q` (the Postgres integration test skips if the DB is unreachable).
-- Pipeline scripts: `python scripts/ops/init_ops_db.py`, `python scripts/pipeline/run_landing_and_profile.py`, `python scripts/pipeline/run_profiler_agent.py` (real LLM; about 70k tokens).
+- Pipeline scripts: `python scripts/ops/init_ops_db.py`, `python scripts/pipeline/run_landing_and_profile.py`, `python scripts/pipeline/run_profiler_agent.py` (real LLM; about 70k tokens), `python scripts/pipeline/run_planner.py` (real LLM), `python scripts/pipeline/approvals.py list --status pending`.
 - Do not use placeholder commands like `vault kv put ... <endpoint>`; Copilot printed those and they fail.
 - Zone.Identifier files appear when dragging files from Windows into WSL; delete with `find ~/pipelineiq -name "*Zone.Identifier" -delete`.
 
 ## Open items
-- Commit or discard the uncommitted Step 4 partial work (9 modified files + src/pipelineiq/evidence.py); ask the user.
 - Git history: a commit "Step 3b-3d ..." should exist; `.env`, `.venv`, `data/lake`, `airflow_home` must stay out of git.
 - Airflow 3.3.2 is installed but no DAG exists yet; keep it stopped until Step 6 (memory).

@@ -21,6 +21,7 @@ class FakeOps:
     def __init__(self) -> None:
         self.prompts: list[tuple[str, str, dict[str, int]]] = []
         self.actions: list[tuple[str, str, dict[str, Any], str]] = []
+        self.approvals: dict[int, dict[str, Any]] = {}
 
     def log_prompt(self, dsn: str, run_id: str, agent: str, prompt_masked: str, counts: dict[str, int]) -> int:
         self.prompts.append((agent, prompt_masked, dict(counts)))
@@ -30,6 +31,38 @@ class FakeOps:
                          outcome: str) -> int:
         self.actions.append((agent, action, dict(detail), outcome))
         return len(self.actions)
+
+
+    def create_approval_request(self, dsn: str, run_id: str, decision_id: str, summary: str, evidence: list[Any],
+                                proposed: dict[str, Any], alternatives: list[Any]) -> int:
+        for row in self.approvals.values():
+            if row["run_id"] == run_id and row["decision_id"] == decision_id:
+                if row["status"] == "pending":
+                    row.update(summary=summary, evidence=evidence, proposed=proposed, alternatives=alternatives)
+                return row["id"]
+        new_id = len(self.approvals) + 1
+        self.approvals[new_id] = {
+            "id": new_id, "run_id": run_id, "decision_id": decision_id, "summary": summary, "evidence": evidence,
+            "proposed": proposed, "alternatives": alternatives, "status": "pending", "decided_by": None,
+            "decided_at": None, "comment": None, "final_choice": None,
+        }
+        return new_id
+
+    def list_approval_requests(self, dsn: str, run_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+        return [r for r in self.approvals.values()
+                if (run_id is None or r["run_id"] == run_id) and (status is None or r["status"] == status)]
+
+    def get_approval_request(self, dsn: str, approval_id: int) -> dict[str, Any] | None:
+        return self.approvals.get(approval_id)
+
+    def decide_approval(self, dsn: str, approval_id: int, status: str, decided_by: str, comment: str | None,
+                        final_choice: str | None = None) -> dict[str, Any]:
+        row = self.approvals.get(approval_id)
+        if row is None or row["status"] != "pending":
+            raise ValueError(f"approval request {approval_id} does not exist or is already decided")
+        row.update(status=status, decided_by=decided_by, comment=comment, final_choice=final_choice,
+                   decided_at="2026-12-11T10:00:00")
+        return row
 
 
 @pytest.fixture(scope="session")

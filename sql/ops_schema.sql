@@ -42,3 +42,20 @@ CREATE TABLE IF NOT EXISTS agent_action_log (
 );
 
 CREATE INDEX IF NOT EXISTS agent_action_log_run_idx ON agent_action_log (run_id);
+
+CREATE TABLE IF NOT EXISTS approval_request (
+    id           BIGSERIAL PRIMARY KEY,
+    run_id       TEXT NOT NULL REFERENCES pipeline_run (run_id),
+    decision_id  TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    evidence     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    proposed     JSONB NOT NULL DEFAULT '{}'::jsonb,
+    alternatives JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'changed')),
+    decided_by   TEXT,
+    decided_at   TIMESTAMPTZ,
+    comment      TEXT,
+    final_choice TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id, decision_id)
+);
