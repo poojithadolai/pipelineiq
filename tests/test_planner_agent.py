@@ -28,7 +28,7 @@ PLAN: dict[str, Any] = {
                       {"column_id": "C003", "field": "call_record.call_start"},
                       {"column_id": "C004", "field": "call_record.duration_sec"}],
          "transformations": [{"op": "trim", "column_id": "C004"}, {"op": "cast_number", "column_id": "C004"},
-                             {"op": "parse_datetime", "column_id": "C003", "format": FMT, "decision_id": "D01"}]},
+                             {"op": "parse_datetime", "column_id": "C003", "format": FMT}]},
         {"table_id": "T02", "entity": "subscriber",
          "mappings": [{"column_id": "C006", "field": "subscriber.subscriber_id"},
                       {"column_id": "C007", "field": "subscriber.subscriber_name"},
@@ -68,8 +68,12 @@ def final(output: dict[str, Any]) -> dict[str, Any]:
 @pytest.fixture
 def setup(make_telecom_profile, telecom_settings, telecom_gate):
     profile = make_telecom_profile().profile
-    findings = {"column_roles": [{"source_file": "calls.csv", "table": "data", "column": "duration_sec",
-                                  "inferred_role": "measurement", "rationale": "x"}],
+    roles = {("calls.csv", "call_id"): "entity_id", ("calls.csv", "subscriber_id"): "reference_key",
+             ("calls.csv", "call_start"): "event_timestamp", ("calls.csv", "duration_sec"): "measurement",
+             ("calls.csv", "exported_at"): "other", ("subscribers.csv", "subscriber_id"): "entity_id",
+             ("subscribers.csv", "subscriber_name"): "personal_data", ("subscribers.csv", "plan"): "status"}
+    findings = {"column_roles": [{"source_file": f, "table": "data", "column": c, "inferred_role": r, "rationale": "x"}
+                                 for (f, c), r in roles.items()],
                 "findings": [{"signal_ids": ["S001"], "source_file": "calls.csv", "table": "data",
                               "column": "call_start", "issue_type": "invalid_dates", "evidence": "1 bad date",
                               "proposed_treatment": "quarantine", "severity": "medium"}],
@@ -87,9 +91,14 @@ def setup(make_telecom_profile, telecom_settings, telecom_gate):
     return profile, pack, build, telecom_settings
 
 
-def problems(setup, mutate) -> str:
-    profile, pack, _, _ = setup
-    return "; ".join(validate_plan(PlannerOutput.model_validate(plan(mutate)), profile, pack))
+def findings_of(setup) -> dict[str, Any]:
+    return json.loads((setup[3].storage_root / "findings" / "run_id=run_t" / "findings.json").read_text())
+
+
+def problems(setup, mutate, pack=None) -> str:
+    profile, default_pack, _, _ = setup
+    return "; ".join(validate_plan(PlannerOutput.model_validate(plan(mutate)), profile, pack or default_pack,
+                                   findings_of(setup)))
 
 
 def test_valid_plan_has_no_problems(setup) -> None:
@@ -105,48 +114,69 @@ def test_unknown_ids_and_fields_are_rejected(setup) -> None:
     assert "'subscriber.ghost' is not a field of entity subscriber" in text
 
 
-def test_every_field_is_mapped_or_declared_absent(setup) -> None:
-    def mutate(p):
+def test_unmapped_field_with_a_candidate_column_is_rejected_unless_absent_or_optional(setup) -> None:
+    def drop(p):
         del p["sources"][1]["mappings"][2]
-    assert "neither mapped nor declared absent: ['subscriber.plan']" in problems(setup, mutate)
+    assert "map these fields" in problems(setup, drop) and (
+        "subscriber.plan (unmapped column(s) with role status: C008)" in problems(setup, drop))
 
     def declare_absent(p):
-        del p["sources"][1]["mappings"][2]
+        drop(p)
         p["sources"][1]["absent_fields"] = ["subscriber.plan"]
     assert problems(setup, declare_absent) == ""
 
+    pack = setup[1].model_copy(deep=True)
+    pack.entities["subscriber"].fields["plan"] = pack.entities["subscriber"].fields["plan"].model_copy(
+        update={"optional": True})
+    assert problems(setup, drop, pack) == ""
 
-def test_every_table_has_exactly_one_source(setup) -> None:
-    assert "table T02 must appear exactly once (found 0)" in problems(setup, lambda p: p["sources"].pop())
+
+def test_field_without_any_candidate_column_is_marked_absent_by_code(setup) -> None:
+    profile, pack, _, _ = setup
+    output = PlannerOutput.model_validate(plan(lambda p: p["sources"][1]["mappings"].pop(2)))
+    assert validate_plan(output, profile, pack) == []  # no roles known: nothing can supply the field
+    spec = build_spec(output, "run_t", pack, profile)
+    assert spec.sources[1].absent_fields == ["subscriber.plan"]
+    assert spec.sources[0].absent_fields == []
+
+
+def test_planner_answers_without_decision_ids_and_links_by_column_and_kind(setup) -> None:
+    from pipelineiq.spec import Transformation, linked_decision
+    out = PlannerOutput.model_validate(plan())
+    t = Transformation.model_validate({"op": "parse_datetime", "column_id": "C003", "format": FMT, "decision_id": "D09"})
+    assert not hasattr(t, "decision_id")
+    assert linked_decision(out.decisions, t).id == "D01"  # date_format decision citing C003
+    shift = Transformation(op="shift_interval", column_id="C003", minutes=-30)
+    assert linked_decision(out.decisions, shift).id == "D02"  # timestamp_semantics decision citing C003
+    assert linked_decision(out.decisions, Transformation(op="shift_interval", column_id="C004", minutes=-30)) is None
 
 
 def test_unbound_rule_and_bad_binding_are_rejected(setup) -> None:
-    assert "rule subscriber_exists (entity call_record is present) is not bound" in problems(
+    assert "add an entry for rule subscriber_exists with columns" in problems(
         setup, lambda p: p["rule_bindings"].pop())
 
     def bad(p):
         p["rule_bindings"][0]["columns"]["call_record.duration_sec"] = ["C003"]
-    assert "column C003 is not mapped to call_record.duration_sec" in problems(setup, bad)
+    assert "C003 is not mapped to call_record.duration_sec; use one of ['C004']" in problems(setup, bad)
 
     def missing_ref_side(p):
         p["rule_bindings"][2]["columns"].pop("subscriber.subscriber_id")
-    assert "no columns bound for subscriber.subscriber_id" in problems(setup, missing_ref_side)
+    assert "add columns for subscriber.subscriber_id" in problems(setup, missing_ref_side)
 
 
 def test_datetime_format_must_be_detected_for_the_column(setup) -> None:
     def mutate(p):
         p["sources"][0]["transformations"][2]["format"] = "%d/%m/%Y"
-    assert "format '%d/%m/%Y' not detected for the column" in problems(setup, mutate)
+    assert "set format to one of the formats detected for C003" in problems(setup, mutate)
 
 
-def test_shift_interval_needs_a_pack_interval_and_a_decision(setup) -> None:
+def test_shift_interval_needs_a_pack_interval_and_minutes(setup) -> None:
     def mutate(p):
-        p["sources"][0]["transformations"].append(
-            {"op": "shift_interval", "column_id": "C003", "minutes": -30, "decision_id": "D02"})
-    assert "rule pack declares no interval_minutes" in problems(setup, mutate)
+        p["sources"][0]["transformations"].append({"op": "shift_interval", "column_id": "C003", "minutes": -30})
+    assert "remove it; the rule pack declares no interval_minutes" in problems(setup, mutate)
     with pytest.raises(ValueError, match="needs"):
         PlannerOutput.model_validate(plan(lambda p: p["sources"][0]["transformations"].append(
-            {"op": "shift_interval", "column_id": "C003", "minutes": -30})))
+            {"op": "shift_interval", "column_id": "C003"})))
 
 
 def test_shift_interval_must_be_a_multiple_of_the_interval(setup) -> None:
@@ -156,31 +186,39 @@ def test_shift_interval_must_be_a_multiple_of_the_interval(setup) -> None:
     def shift(minutes):
         def mutate(p):
             p["sources"][0]["transformations"].append(
-                {"op": "shift_interval", "column_id": "C003", "minutes": minutes, "decision_id": "D02"})
+                {"op": "shift_interval", "column_id": "C003", "minutes": minutes})
         return PlannerOutput.model_validate(plan(mutate))
 
     assert validate_plan(shift(-30), profile, pack) == []
-    assert any("multiple of 30" in x for x in validate_plan(shift(-20), profile, pack))
+    assert any("non-zero multiple of 30" in x for x in validate_plan(shift(-20), profile, pack))
+    missing = plan(lambda p: (p["sources"][0]["transformations"].append(
+        {"op": "shift_interval", "column_id": "C003", "minutes": -30}), p["decisions"].pop(1)))
+    assert any("add a timestamp_semantics decision with C003" in x
+               for x in validate_plan(PlannerOutput.model_validate(missing), profile, pack))
 
 
-def test_unit_convert_needs_declared_source_or_inferred_decision(setup) -> None:
-    def convert(source=None):
+def test_unit_convert_is_linked_to_a_unit_decision_by_column(setup) -> None:
+    def convert(kind="stated_in_domain_brief", refs=None, source=None, decision=True):
         def mutate(p):
-            p["decisions"].append({"id": "D04", "kind": "unit_handling", "summary": "s", "chosen": "c",
-                                   "evidence_kind": "stated_in_domain_brief", "evidence_refs": [f'"{BRIEF_QUOTE}"']})
+            if decision:
+                p["decisions"].append({"id": "D04", "kind": "unit_handling", "summary": "s", "chosen": "c",
+                                       "evidence_kind": kind, "evidence_refs": refs or ["C004", f'"{BRIEF_QUOTE}"']})
             p["sources"][0]["transformations"].append(
-                {"op": "unit_convert", "column_id": "C004", "factor": 0.001, "decision_id": "D04",
-                 "unit_source": source})
+                {"op": "unit_convert", "column_id": "C004", "factor": 0.001, "unit_source": source})
         return mutate
-    assert "linked decision must have evidence_kind inferred" in problems(setup, convert())
-    assert "unknown unit_source 'C777'" in problems(setup, convert("C777"))
-    assert problems(setup, convert("C005")) == ""
+    assert "add a unit_handling decision with C004" in problems(setup, convert(decision=False))
+    assert "cannot be declared_in_data" in problems(setup, convert("declared_in_data", ["C004", "value:C004=30"]))
+    assert "unit_source 'C777' is unknown" in problems(setup, convert(source="C777"))
+    assert problems(setup, convert()) == ""
+    # a decision citing only the declaring column also links
+    assert problems(setup, convert("declared_in_data", ["C005", "value:C005=2024-05-02"], source="C005")) == ""
 
 
-def test_decision_kind_must_match_the_transformation(setup) -> None:
+def test_shift_without_a_timestamp_decision_citing_its_column_is_rejected(setup) -> None:
     def mutate(p):
-        p["sources"][0]["transformations"][2]["decision_id"] = "D03"
-    assert "decision D03 has kind reference_binding" in problems(setup, mutate)
+        p["sources"][0]["transformations"].append({"op": "shift_interval", "column_id": "C003", "minutes": -30})
+        p["decisions"][1]["evidence_refs"] = ["C002"]
+    assert "add a timestamp_semantics decision with C003 in evidence_refs" in problems(setup, mutate)
 
 
 def test_evidence_is_checked_against_brief_and_profile(setup) -> None:
@@ -275,7 +313,7 @@ def test_build_spec_resolves_inventory(setup) -> None:
 def test_every_mapped_timestamp_needs_a_timestamp_semantics_decision(setup) -> None:
     def mutate(p):
         p["decisions"][1]["kind"] = "field_mapping"
-    assert "add a timestamp_semantics decision citing C003" in problems(setup, mutate)
+    assert "add a timestamp_semantics decision with C003 in evidence_refs" in problems(setup, mutate)
 
 
 def test_declared_unit_column_forces_declared_in_data_evidence(setup) -> None:
@@ -292,9 +330,9 @@ def test_declared_unit_column_forces_declared_in_data_evidence(setup) -> None:
                                    "evidence_kind": evidence_kind, "evidence_refs": refs})
         return PlannerOutput.model_validate(plan(mutate))
 
-    wrong = validate_plan(with_unit("inferred", ["C001"]), profile, unit_pack)
-    assert any("C001 declares the unit" in x and "declared_in_data" in x for x in wrong)
-    assert validate_plan(with_unit("declared_in_data", ["C001", "value:C001=C001"]), profile, unit_pack) == []
+    wrong = validate_plan(with_unit("inferred", ["C001"]), profile, unit_pack, findings_of(setup))
+    assert any("because C001 declares the unit" in x and "declared_in_data" in x for x in wrong)
+    assert validate_plan(with_unit("declared_in_data", ["C001", "value:C001=C001"]), profile, unit_pack, findings_of(setup)) == []
 
 
 def test_declared_timestamp_basis_column_forces_declared_in_data(setup) -> None:
@@ -308,6 +346,50 @@ def test_declared_timestamp_basis_column_forces_declared_in_data(setup) -> None:
             p["decisions"][1].update(evidence_kind=kind, evidence_refs=refs)
         return PlannerOutput.model_validate(plan(mutate))
 
-    bad = validate_plan(decision("inferred", ["C003"]), profile, pack)
+    bad = validate_plan(decision("inferred", ["C003"]), profile, pack, findings_of(setup))
     assert any("C005 declares the timestamp basis" in x for x in bad)
-    assert validate_plan(decision("declared_in_data", ["C003", "value:C005=interval start"]), profile, pack) == []
+    assert validate_plan(decision("declared_in_data", ["C003", "value:C005=interval start"]), profile, pack, findings_of(setup)) == []
+
+
+def test_pack_default_unit_requires_an_approved_style_decision_for_sources_without_a_unit_column(setup) -> None:
+    profile, pack, _, _ = setup
+    unit_pack = pack.model_copy(deep=True, update={"default_unit": "sec"})
+    unit_pack.entities["call_record"].fields["duration_unit"] = unit_pack.entities["call_record"].fields[
+        "duration_sec"].model_copy(update={"role": FieldRole.UNIT, "optional": True})
+    text = problems(setup, None, unit_pack)
+    assert ("no column declares the unit (call_record.duration_unit is absent); add a unit_handling decision "
+            "choosing the pack default unit sec") in text and "T01" in text
+
+    def decided(p):
+        p["decisions"].append({"id": "D04", "kind": "unit_handling", "summary": "assume the default unit",
+                               "chosen": "sec", "evidence_kind": "stated_in_domain_brief",
+                               "evidence_refs": ["T01", f'"{BRIEF_QUOTE}"']})
+    assert problems(setup, decided, unit_pack) == ""
+
+
+def test_retries_continue_while_errors_shrink_and_stop_when_they_do_not(setup) -> None:
+    _, _, build, settings = setup
+    two = plan(lambda p: (p["rule_bindings"].pop(), p["rule_bindings"].pop()))
+    one = plan(lambda p: p["rule_bindings"].pop())
+    llm, fake, _ = build(final(two), final(one), final(plan()))
+    assert run_planner_agent(llm, settings, "run_t").steps == 3
+    llm, fake, _ = build(final(one), final(one), final(plan()))
+    with pytest.raises(AgentOutputError):
+        run_planner_agent(llm, settings, "run_t")
+    assert len(fake.calls) == 2  # second list was not shorter: no third attempt
+
+
+def test_goal_carries_everything_needed_for_mappings(setup) -> None:
+    _, _, build, settings = setup
+    llm, fake, _ = build(final(plan()))
+    assert run_planner_agent(llm, settings, "run_t").steps == 1
+    goal = fake.calls[0]["input"]
+    assert "C003 call_start timestamp role=event_timestamp  formats=" in goal and "%Y-%m-%d %H:%M:%S%.f" in goal
+    assert "# Signals" in goal and "# Relationships" in goal and "C002 -> C006" in goal
+    assert "Pack default unit (for sources without a unit column): none" in goal
+
+
+def test_basis_words_match_snake_case_values() -> None:
+    from pipelineiq.agents.planner_agent import _BASIS_WORDS
+    assert all(_BASIS_WORDS.search(v) for v in ("interval_start", "interval end", "START", "period-ending"))
+    assert not any(_BASIS_WORDS.search(v) for v in ("restart_count", "friend", "kWh"))

@@ -35,7 +35,7 @@ nodes:
   - {id: C_AGENT_SPEC, type: component, name: agents/agent_spec.py, path: src/pipelineiq/agents/agent_spec.py, status: done}
   - {id: C_EVIDENCE, type: component, name: evidence.py (verbatim quote checks), path: src/pipelineiq/evidence.py, status: done}
   - {id: C_APPROVAL_POLICY, type: component, name: ApprovalPolicy in rulepack.py + approval_policy in rule packs, path: src/pipelineiq/rulepack.py, status: done, note: consumed by confidence.py}
-  - {id: C_SPEC, type: component, name: spec.py (PlannerOutput, PipelineSpec, resolve_spec), path: src/pipelineiq/spec.py, status: done}
+  - {id: C_SPEC, type: component, name: spec.py (PlannerOutput, PipelineSpec, linked_decision, resolve_spec), path: src/pipelineiq/spec.py, status: done}
   - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: done}
   - {id: C_SPEC_APPROVAL, type: component, name: spec_approval.py (decide, finalize_spec), path: src/pipelineiq/spec_approval.py, status: done}
   - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
@@ -94,6 +94,7 @@ nodes:
   - {id: DEC_IDS, type: decision, name: Agents answer with ids (T##/C###/S###), code resolves names}
   - {id: DEC_SIGNALS, type: decision, name: Signal accounting - every signal becomes a finding or a reasoned dismissal}
   - {id: DEC_CONFIDENCE_CODE, type: decision, name: Confidence computed by code, never by the LLM}
+  - {id: DEC_CODE_BOOKKEEPING, type: decision, name: Code links transformations to decisions and marks absent fields; the agent only maps and decides}
   - {id: DEC_DEV_VAULT, type: decision, name: Dev-mode Vault, re-seed secret each start}
   - {id: DEC_COPILOT_VS_RUNTIME, type: decision, name: Copilot/Claude build the project; runtime agents live in PipelineIQ code}
   # --- steps
@@ -176,6 +177,8 @@ edges:
   - {from: DEC_IDS, to: C_INVENTORY, rel: explains}
   - {from: DEC_SIGNALS, to: C_SIGNALS, rel: explains}
   - {from: DEC_CONFIDENCE_CODE, to: C_CONFIDENCE, rel: explains}
+  - {from: DEC_CODE_BOOKKEEPING, to: C_SPEC, rel: explains}
+  - {from: CFG_PACK_UTIL, to: C_SPEC, rel: supplies_default_unit_and_optional_fields}
   - {from: DEC_DEV_VAULT, to: S_SEED_VAULT, rel: explains}
   - {from: S_INIT_DB, to: X_POSTGRES, rel: applies_schema_to}
   - {from: S_LAND_PROFILE, to: C_LANDING, rel: runs}

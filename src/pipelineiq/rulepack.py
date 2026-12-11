@@ -90,6 +90,7 @@ class LogicalField(_Model):
     role: FieldRole
     type: FieldType = FieldType.STRING
     description: str = ""
+    optional: bool = False  # a source may lack it; code then marks the field absent without agent action
 
 
 class LogicalEntity(_Model):
@@ -270,6 +271,7 @@ class RulePack(_Model):
     rules: list[Rule] = Field(default_factory=list)
     aggregates: list[AggregateDefinition] = Field(default_factory=list)
     approval_policy: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
+    default_unit: str | None = None  # measurement unit assumed for sources without a unit column
     domain_brief: str = ""
     source_text: str = Field(default="", exclude=True)
 

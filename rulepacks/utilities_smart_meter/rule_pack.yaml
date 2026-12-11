@@ -4,6 +4,9 @@ metadata:
   domain: utilities
   description: Smart-meter consumption and voltage pipeline with tariff-based daily billing.
 
+# Unit assumed for energy sources that carry no unit column (a unit_handling decision records it).
+default_unit: kWh
+
 entities:
   meter_reading:
     description: Half-hourly energy consumption reading for one meter.
@@ -11,7 +14,7 @@ entities:
       meter_id: {role: reference_key, type: string, description: Meter that produced the reading.}
       interval_start: {role: event_timestamp, type: timestamp, description: "Start of the half-hour interval, UTC."}
       energy_kwh: {role: measurement, type: number, description: "Energy consumed in the interval, kWh."}
-      declared_unit: {role: unit, type: string, description: "Unit declared by the source: kWh or Wh."}
+      declared_unit: {role: unit, type: string, optional: true, description: "Unit declared by the source: kWh or Wh."}
   voltage_reading:
     description: Half-hourly voltage reading for one meter.
     fields:

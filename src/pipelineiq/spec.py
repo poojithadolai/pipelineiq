@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from typing import Any
 
@@ -29,9 +29,10 @@ class TransformOp(StrEnum):
     FLAG = "flag"
 
 
-# Operations that embody a judgement call must point at the decision that justifies them.
+# Operations that embody a judgement call are linked by code to the decision that justifies them: the first
+# decision of a matching kind whose evidence cites the transformation's column (see ``linked_decision``).
 OP_DECISION_KINDS: dict[TransformOp, set[DecisionKind]] = {
-    TransformOp.PARSE_DATETIME: {DecisionKind.DATE_FORMAT, DecisionKind.TIMESTAMP_SEMANTICS},
+    TransformOp.PARSE_DATETIME: {DecisionKind.DATE_FORMAT},
     TransformOp.SHIFT_INTERVAL: {DecisionKind.TIMESTAMP_SEMANTICS},
     TransformOp.UNIT_CONVERT: {DecisionKind.UNIT_HANDLING},
     TransformOp.RENAME_VARIANT: {DecisionKind.SCHEMA_DRIFT_MAPPING},
@@ -42,10 +43,11 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class Transformation(_Model):
+class Transformation(BaseModel):
+    model_config = ConfigDict(extra="ignore")  # a stray decision_id from the model is dropped, not an error
+
     op: TransformOp
     column_id: str
-    decision_id: str | None = None
     format: str | None = None  # parse_datetime: a format the profile detected for the column
     minutes: int | None = None  # shift_interval: signed shift in minutes
     factor: float | None = None  # unit_convert: multiply by factor
@@ -57,9 +59,9 @@ class Transformation(_Model):
     def _params(self) -> Transformation:
         needs = {
             TransformOp.PARSE_DATETIME: ("format",),
-            TransformOp.SHIFT_INTERVAL: ("minutes", "decision_id"),
-            TransformOp.UNIT_CONVERT: ("factor", "decision_id"),
-            TransformOp.RENAME_VARIANT: ("canonical_column_id", "decision_id"),
+            TransformOp.SHIFT_INTERVAL: ("minutes",),
+            TransformOp.UNIT_CONVERT: ("factor",),
+            TransformOp.RENAME_VARIANT: ("canonical_column_id",),
             TransformOp.FLAG: ("reason_code",),
         }.get(self.op, ())
         missing = [n for n in needs if getattr(self, n) in (None, "")]
@@ -79,7 +81,8 @@ class SourceSpec(_Model):
     table_id: str
     entity: str | None = None  # logical entity this table feeds; null for a table the pipeline does not use
     mappings: list[ColumnMapping] = Field(default_factory=list)
-    absent_fields: list[str] = Field(default_factory=list)  # logical "entity.field" this source does not carry
+    # Filled by code: every field of the entity that no column supplies. The model may list one to override.
+    absent_fields: list[str] = Field(default_factory=list)
     transformations: list[Transformation] = Field(default_factory=list)
 
 
@@ -98,6 +101,33 @@ class DecisionDraft(_Model):
     evidence_kind: EvidenceKind
     # C###, S###, T## ids, "a verbatim quote", or value:<C###|T##>=<text found in the profile>
     evidence_refs: list[str] = Field(default_factory=list)
+
+
+def cites(draft: DecisionDraft, column_id: str | None, with_value: bool = False) -> bool:
+    """True when the decision's evidence names ``column_id`` (``C###``, or ``value:C###=...`` when required)."""
+    if not column_id:
+        return False
+    refs = [r.strip() for r in draft.evidence_refs]
+    return any(r.startswith(f"value:{column_id}=") for r in refs) or (not with_value and column_id in refs)
+
+
+def link_targets(t: Transformation) -> list[str]:
+    """Column ids whose citation links a decision to the transformation, best match first."""
+    extra = {TransformOp.UNIT_CONVERT: t.unit_source, TransformOp.RENAME_VARIANT: t.canonical_column_id}.get(t.op)
+    return [t.column_id, *([extra] if extra else [])]
+
+
+def linked_decision(decisions: Iterable[DecisionDraft], t: Transformation) -> DecisionDraft | None:
+    """Deterministic link (column id, operation -> decision kind); no decision ids are exchanged with the model."""
+    kinds = OP_DECISION_KINDS.get(t.op)
+    if not kinds:
+        return None
+    decisions = list(decisions)
+    for target in link_targets(t):
+        for d in decisions:
+            if d.kind in kinds and cites(d, target):
+                return d
+    return None
 
 
 class PlannerOutput(_Model):
@@ -150,6 +180,10 @@ def resolve_spec(spec: PipelineSpec, inventory: Inventory) -> dict[str, Any]:
         return {"column": entry.column} if entry else {}
 
     doc = spec.model_dump(mode="json")
+    for source, source_doc in zip(spec.sources, doc["sources"], strict=True):
+        for t, t_doc in zip(source.transformations, source_doc["transformations"], strict=True):
+            link = linked_decision(spec.decisions, t)
+            t_doc["decision_id"] = link.id if link else None
     for source in doc["sources"]:
         table = inventory.table_by_id[source["table_id"]]
         source.update(source_file=table.source_file, table=table.table)

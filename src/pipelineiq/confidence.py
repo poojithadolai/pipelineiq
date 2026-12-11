@@ -20,6 +20,7 @@ from pipelineiq.spec import (
     DecisionStatus,
     PlannerOutput,
     TransformOp,
+    linked_decision,
 )
 
 # An alternative that merely declines to act is not a competing interpretation.
@@ -62,7 +63,8 @@ def decision_coverage(
     formats: dict[str, set[str]] = {}  # column id -> formats the decision parses it with
     for source in output.sources:
         for t in source.transformations:
-            if t.decision_id != draft.id:
+            link = linked_decision(output.decisions, t)
+            if link is None or link.id != draft.id:
                 continue
             stats = column_stats(profile, inventory, t.column_id)
             if stats is None:

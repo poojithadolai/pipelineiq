@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 88, edges: 88.
+Updated: 2026-12-11. Nodes: 89, edges: 90.
 
 ```mermaid
 flowchart LR
@@ -142,6 +142,7 @@ flowchart LR
   D_ANSWER_KEY -->|FORBIDDEN_input| A_TESTGEN
   A_REPORTER -->|summarises| L_LEDGER
   A_INSIGHTS -->|reads_aggregates_of| L_GOLD
+  CFG_PACK_UTIL -->|supplies_default_unit_and_op| C_SPEC
   C_SPEC_APPROVAL -->|reads_and_decides| T_APPROVAL
   C_SPEC_APPROVAL -->|finalizes_to_approved| D_SPEC_JSON
   A_PLANNER -->|opens_requests| T_APPROVAL
@@ -293,6 +294,7 @@ Dashed boxes are pending (not built yet).
 | DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |
 | DEC_SIGNALS | Signal accounting - every signal becomes a finding or a reasoned dismissal |  |  |
 | DEC_CONFIDENCE_CODE | Confidence computed by code |  |  |
+| DEC_CODE_BOOKKEEPING | Code links transformations to decisions and marks absent fields; the agent only maps and decides |  |  |
 | DEC_DEV_VAULT | Dev-mode Vault |  |  |
 | DEC_COPILOT_VS_RUNTIME | Copilot/Claude build the project; runtime agents live in PipelineIQ code |  |  |
 

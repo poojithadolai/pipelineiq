@@ -211,6 +211,7 @@ class Agent(ABC, Generic[OutputT]):
 
     definition: ClassVar[str]
     output_model: ClassVar[type[BaseModel]]
+    max_retries: ClassVar[int] = 1  # corrective retries after a rejected final answer
 
     def __init__(
         self,
@@ -296,7 +297,7 @@ class Agent(ABC, Generic[OutputT]):
         instructions = self.instructions_for(tools)
         entries: list[_Entry] = []
         rejected: list[str] = []
-        budget, step, retried = max_steps, 0, False
+        budget, step, error_counts = max_steps, 0, []
         start_tokens = self.llm.tokens_by_agent[self.name]
 
         def observe(header: str, reply_text: str, body: Any, compactable: bool = False) -> None:
@@ -337,12 +338,14 @@ class Agent(ABC, Generic[OutputT]):
                 error = _error_text(exc)[:2000]
                 self._log_step(step, "final", "rejected", tokens, error=error)
                 rejected.append(self.llm.mask(json.dumps(action.output, ensure_ascii=False), names)[0])
-                if retried:
+                count = getattr(exc, "problem_count", None) or error.count("; ") + 1
+                # Stop when retries are used up, or early when the fix is not making progress.
+                if len(error_counts) >= self.max_retries or (error_counts and count >= error_counts[-1]):
                     raise attach_debug(
                         AgentOutputError(f"{self.name}: final answer still invalid after retry: {error}"),
                         [e.text() for e in entries], rejected,
                     ) from exc
-                retried = True
+                error_counts.append(count)
                 budget = max(budget, step + 1)
                 observe("Observation (final answer rejected)", reply_text[:1500], {"error": error})
                 continue
