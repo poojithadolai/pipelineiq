@@ -72,7 +72,7 @@ def test_sensitive_values_never_reach_the_profile(make_telecom_profile) -> None:
     assert all(row["subscriber_name"] == "<PERSON>" for row in subs["sample_rows"])
 
 
-@pytest.mark.parametrize("path", sorted(SRC.rglob("*.py")), ids=lambda p: str(p.relative_to(SRC)))
+@pytest.mark.parametrize("path", sorted([*SRC.rglob("*.py"), *SRC.rglob("*.md")]), ids=lambda p: str(p.relative_to(SRC)))
 def test_engine_code_names_no_domain(path: Path) -> None:
     text = path.read_text(encoding="utf-8").lower()
     if path.name == "readers.py":

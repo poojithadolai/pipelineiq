@@ -41,7 +41,7 @@ class GateLike(Protocol):
     def mask_text(self, text: str | None) -> MaskResult: ...
 
 
-def _schema_tokens(schema: Any) -> set[str]:
+def schema_identifiers(schema: Any) -> set[str]:
     """Property names, enum values and definition names of a JSON schema."""
     found: set[str] = set()
 
@@ -92,7 +92,8 @@ class GuardedLLM:
         protected = pattern.sub(lambda m: tokens[m.group(0)], text)
         return protected, {token: name for name, token in tokens.items()}
 
-    def _mask(self, text: str, identifiers: Iterable[str]) -> tuple[str, dict[str, int]]:
+    def mask(self, text: str, identifiers: Iterable[str] = ()) -> tuple[str, dict[str, int]]:
+        """Mask ``text`` while keeping ``identifiers`` intact; returns masked text and entity counts."""
         protected, restore = self._protect(text, identifiers)
         result = self.gate.mask_text(protected)
         masked = _TOKEN_RE.sub(lambda m: restore.get(m.group(0), m.group(0)), result.text or "")
@@ -104,13 +105,17 @@ class GuardedLLM:
         agent: str,
         identifiers: Iterable[str] = (),
         instructions: str | None = None,
+        log_action: bool = True,
     ) -> str:
-        """Mask, log and send one prompt; return the reply text."""
+        """Mask, log and send one prompt; return the reply text.
+
+        ``log_action=False`` lets a caller (the agent tool loop) log its own richer step record.
+        """
         names = list(identifiers)
-        masked_prompt, counts = self._mask(prompt, names)
+        masked_prompt, counts = self.mask(prompt, names)
         masked_instructions: str | None = None
         if instructions:
-            masked_instructions, instruction_counts = self._mask(instructions, names)
+            masked_instructions, instruction_counts = self.mask(instructions, names)
             counts = dict(Counter(counts) + Counter(instruction_counts))
         logged = masked_prompt if masked_instructions is None else f"{masked_instructions}\n\n{masked_prompt}"
         self.ops.log_prompt(self.dsn, self.run_id, agent, logged, counts)
@@ -125,10 +130,11 @@ class GuardedLLM:
             raise
         tokens = self.client.total_tokens - before
         self.tokens_by_agent[agent] += tokens
-        self.ops.log_agent_action(
-            self.dsn, self.run_id, agent, "llm_call",
-            {"tokens": tokens, "model": self.client.model, "masked_entities": sum(counts.values())}, "ok",
-        )
+        if log_action:
+            self.ops.log_agent_action(
+                self.dsn, self.run_id, agent, "llm_call",
+                {"tokens": tokens, "model": self.client.model, "masked_entities": sum(counts.values())}, "ok",
+            )
         return reply
 
     def complete_json(
@@ -145,7 +151,7 @@ class GuardedLLM:
         ``validate`` runs extra deterministic checks and signals failure by raising ``ValueError``.
         """
         schema = output_model.model_json_schema()
-        names = {*identifiers, *_schema_tokens(schema)}
+        names = {*identifiers, *schema_identifiers(schema)}
         full_instructions = (
             f"{instructions or ''}\n\nReply with ONLY one JSON object (no prose, no code fences) "
             f"conforming to this JSON schema:\n{json.dumps(schema)}"
