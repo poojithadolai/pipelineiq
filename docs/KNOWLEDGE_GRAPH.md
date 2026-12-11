@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 104, edges: 121.
+Updated: 2026-12-11. Nodes: 117, edges: 143.
 
 ```mermaid
 flowchart LR
@@ -37,6 +37,12 @@ flowchart LR
     C_CODEGEN_REGISTRY["codegen/registry.py  generated code store"]
     C_STATIC_CHECK["codegen/static_check.py  AST reviewer"]
     C_BRONZE["codegen/bronze.py  run_bronze"]
+    C_SILVER_CONTRACT["codegen/silver_contract.py  Silver contract"]
+    C_SILVER_PLAN["codegen/silver_plan.py  per-entity plan from spec + pack + profile"]
+    C_SILVER_PREPARE["codegen/silver_prepare.py  platform masking pre-step"]
+    C_SILVER_GATES["codegen/silver_gates.py  schema"]
+    C_SILVER_LOOP["codegen/silver_loop.py  generate-test-heal per entity"]
+    C_SILVER["codegen/silver.py  run_silver"]
     C_RESCORE["rescore.py  rescore saved spec decisions without the LLM"]
     C_SANDBOX["codegen/sandbox.py  subprocess runner"]
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
@@ -44,6 +50,7 @@ flowchart LR
     C_EVALUATOR["evaluator  scores vs answer key"]
   end
   subgraph agents[Agents]
+    A_SILVER_AGENTS["Silver Code Generator"]
     A_PROFILER["Profiler agent"]
     A_PLANNER["Planner agent"]
     A_CODEGEN["Code Generator  Bronze"]
@@ -54,6 +61,9 @@ flowchart LR
     A_INSIGHTS["Insights agent  charts on request"]
   end
   subgraph data_assets[Data assets]
+    D_SILVER["data/lake/silver/run_id=*/ entity .parquet"]
+    D_QUARANTINE["data/lake/quarantine/run_id=*/ entity .parquet  record_ref"]
+    D_SILVER_RECON["data/lake/silver/run_id=*/reconciliation.json"]
     D_GENERATED["data/lake/generated/ fingerprint /v N /  code.py tests.py meta.json"]
     D_BRONZE_RECON["data/lake/bronze/run_id=*/reconciliation.json"]
     D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
@@ -181,7 +191,26 @@ flowchart LR
   C_RESCORE -->|rescores_with| C_CONFIDENCE
   C_RESCORE -->|withdraws_pending_and_opens_| T_APPROVAL
   CFG_PACK_UTIL -->|supplies_interval_scope_and_| C_CONFIDENCE
-  style L_SILVER stroke-dasharray: 5 5
+  C_SILVER_CONTRACT -->|trusted_static_input_of| A_SILVER_AGENTS
+  C_SILVER_PLAN -->|trusted_static_input_of| A_SILVER_AGENTS
+  D_SPEC_JSON -->|approved_version_required_by| C_SILVER_PLAN
+  CFG_PACK_UTIL -->|vocabulary_precedence_flags_| C_SILVER_PLAN
+  D_BRONZE -->|input_of| C_SILVER_PREPARE
+  C_MASKING -->|masks_personal_data_and_free| C_SILVER_PREPARE
+  C_SILVER_LOOP -->|runs| A_SILVER_AGENTS
+  C_SILVER_LOOP -->|deterministic_gates| C_SILVER_GATES
+  C_SILVER_LOOP -->|uses_silver_mode| C_STATIC_CHECK
+  C_SILVER_LOOP -->|uses| C_SANDBOX
+  C_SILVER_LOOP -->|reuses_by_plan_fingerprint| C_CODEGEN_REGISTRY
+  C_SILVER_LOOP -->|opens_gate2_silver_generatio| T_APPROVAL
+  C_SILVER -->|runs_per_entity_in_dependenc| C_SILVER_LOOP
+  C_SILVER -->|uses| C_SILVER_PLAN
+  C_SILVER -->|uses| C_SILVER_PREPARE
+  C_SILVER -->|writes| D_SILVER
+  C_SILVER -->|writes| D_QUARANTINE
+  C_SILVER -->|writes| D_SILVER_RECON
+  D_BRONZE_RECON -->|green_required_by| C_SILVER
+  C_SILVER -->|implements| L_SILVER
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
   style C_EVALUATOR stroke-dasharray: 5 5
@@ -211,7 +240,7 @@ Dashed boxes are pending (not built yet).
 | L_LANDING | Landing | done |  |
 | L_PROFILE | Profile | done |  |
 | L_BRONZE | Bronze | done |  |
-| L_SILVER | Silver + Quarantine | pending |  |
+| L_SILVER | Silver + Quarantine | done | built and tested with a fake LLM; first real run pending |
 | L_LEDGER | Reconciliation ledger | pending |  |
 | L_GOLD | Gold | pending |  |
 
@@ -243,6 +272,12 @@ Dashed boxes are pending (not built yet).
 | C_CODEGEN_REGISTRY | codegen/registry.py (generated code store | done | src/pipelineiq/codegen/registry.py |
 | C_STATIC_CHECK | codegen/static_check.py (AST reviewer) | done | src/pipelineiq/codegen/static_check.py |
 | C_BRONZE | codegen/bronze.py (run_bronze | done | src/pipelineiq/codegen/bronze.py |
+| C_SILVER_CONTRACT | codegen/silver_contract.py (Silver contract | done | src/pipelineiq/codegen/silver_contract.py |
+| C_SILVER_PLAN | codegen/silver_plan.py (per-entity plan from spec + pack + profile | done | src/pipelineiq/codegen/silver_plan.py |
+| C_SILVER_PREPARE | codegen/silver_prepare.py (platform masking pre-step | done | src/pipelineiq/codegen/silver_prepare.py |
+| C_SILVER_GATES | codegen/silver_gates.py (schema | done | src/pipelineiq/codegen/silver_gates.py |
+| C_SILVER_LOOP | codegen/silver_loop.py (generate-test-heal per entity) | done | src/pipelineiq/codegen/silver_loop.py |
+| C_SILVER | codegen/silver.py (run_silver | done | src/pipelineiq/codegen/silver.py |
 | C_RESCORE | rescore.py (rescore saved spec decisions without the LLM) | done | src/pipelineiq/rescore.py |
 | C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
@@ -253,6 +288,7 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| A_SILVER_AGENTS | Silver Code Generator | done | src/pipelineiq/agents/silver_agents.py |
 | A_PROFILER | Profiler agent | done | src/pipelineiq/agents/profiler_agent.py |
 | A_PLANNER | Planner agent | done | src/pipelineiq/agents/planner_agent.py |
 | A_CODEGEN | Code Generator (Bronze) | done | src/pipelineiq/agents/codegen_agents.py |
@@ -275,6 +311,9 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| D_SILVER | data/lake/silver/run_id=*/<entity>.parquet |  |  |
+| D_QUARANTINE | data/lake/quarantine/run_id=*/<entity>.parquet (record_ref |  |  |
+| D_SILVER_RECON | data/lake/silver/run_id=*/reconciliation.json |  |  |
 | D_GENERATED | data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json) |  |  |
 | D_BRONZE_RECON | data/lake/bronze/run_id=*/reconciliation.json |  |  |
 | D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
@@ -304,6 +343,7 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| S_RUN_SILVER | scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine |  |  |
 | S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
 | S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
@@ -331,6 +371,7 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| DEC_SILVER_PER_ENTITY | One generated Silver transform per entity; references use validated Silver of the referenced entity; platform masks PII before the transform; one primary reason by pack precedence |  |  |
 | DEC_MASK_CODE | Masking is deterministic code |  |  |
 | DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |
 | DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |
@@ -350,4 +391,5 @@ Dashed boxes are pending (not built yet).
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
 | STEP_4 | Step 4 planner spec confidence approvals | done | built and tested; first real run pending |
 | STEP_5 | Step 5 generate-test-heal loop | done | built and tested with a fake LLM; first real run pending |
-| STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |
+| STEP_6 | Step 6 policy and flag semantics | done | built and tested with a fake LLM; first real run pending |
+| STEP_7 | Step 7 ledger evaluator gold DAG UI | pending |  |

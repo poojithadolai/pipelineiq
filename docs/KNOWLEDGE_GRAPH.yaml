@@ -15,7 +15,7 @@ nodes:
   - {id: L_LANDING, type: layer, name: Landing, status: done}
   - {id: L_PROFILE, type: layer, name: Profile, status: done}
   - {id: L_BRONZE, type: layer, name: Bronze, status: done}
-  - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: pending}
+  - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: done, note: built and tested with a fake LLM; first real run pending}
   - {id: L_LEDGER, type: layer, name: Reconciliation ledger, status: pending}
   - {id: L_GOLD, type: layer, name: Gold, status: pending}
   # --- platform components (src/pipelineiq)
@@ -43,6 +43,18 @@ nodes:
   - {id: C_CODEGEN_REGISTRY, type: component, name: codegen/registry.py (generated code store, fingerprint reuse), path: src/pipelineiq/codegen/registry.py, status: done}
   - {id: C_STATIC_CHECK, type: component, name: codegen/static_check.py (AST reviewer), path: src/pipelineiq/codegen/static_check.py, status: done}
   - {id: C_BRONZE, type: component, name: codegen/bronze.py (run_bronze, load_approved_spec, reconcile), path: src/pipelineiq/codegen/bronze.py, status: done}
+  - {id: C_SILVER_CONTRACT, type: component, name: codegen/silver_contract.py (Silver contract, rule semantics), path: src/pipelineiq/codegen/silver_contract.py, status: done}
+  - {id: C_SILVER_PLAN, type: component, name: codegen/silver_plan.py (per-entity plan from spec + pack + profile, dependency order, fingerprint), path: src/pipelineiq/codegen/silver_plan.py, status: done}
+  - {id: C_SILVER_PREPARE, type: component, name: codegen/silver_prepare.py (platform masking pre-step, _seq, _masked flags), path: src/pipelineiq/codegen/silver_prepare.py, status: done}
+  - {id: C_SILVER_GATES, type: component, name: codegen/silver_gates.py (schema, conservation, reason codes, flags, determinism, mutation), path: src/pipelineiq/codegen/silver_gates.py, status: done}
+  - {id: C_SILVER_LOOP, type: component, name: codegen/silver_loop.py (generate-test-heal per entity), path: src/pipelineiq/codegen/silver_loop.py, status: done}
+  - {id: C_SILVER, type: component, name: codegen/silver.py (run_silver, require_green_bronze, reconcile_silver), path: src/pipelineiq/codegen/silver.py, status: done}
+  - {id: A_SILVER_AGENTS, type: agent, name: Silver Code Generator, Test Generator and Healer, path: src/pipelineiq/agents/silver_agents.py, definition: src/pipelineiq/agents/definitions/silver_code_generator.md, status: done}
+  - {id: D_SILVER, type: data_asset, name: data/lake/silver/run_id=*/<entity>.parquet}
+  - {id: D_QUARANTINE, type: data_asset, name: data/lake/quarantine/run_id=*/<entity>.parquet (record_ref, source_table, reason_code, rule_ids, raw_values)}
+  - {id: D_SILVER_RECON, type: data_asset, name: data/lake/silver/run_id=*/reconciliation.json}
+  - {id: S_RUN_SILVER, type: script, name: scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine, reconciliation)}
+  - {id: DEC_SILVER_PER_ENTITY, type: decision, name: One generated Silver transform per entity; references use validated Silver of the referenced entity; platform masks PII before the transform; one primary reason by pack precedence}
   - {id: C_RESCORE, type: component, name: rescore.py (rescore saved spec decisions without the LLM), path: src/pipelineiq/rescore.py, status: done}
   - {id: C_SANDBOX, type: component, name: codegen/sandbox.py (subprocess runner), path: src/pipelineiq/codegen/sandbox.py, status: done}
   - {id: C_LANDED_FACTS, type: component, name: codegen/landed.py (landed facts and oracle Bronze from the deterministic readers), path: src/pipelineiq/codegen/landed.py, status: done}
@@ -118,7 +130,8 @@ nodes:
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
   - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: done, note: built and tested; first real run pending}
   - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: done, note: built and tested with a fake LLM; first real run pending}
-  - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
+  - {id: STEP_6, type: step, name: Step 6 policy and flag semantics, Silver generate-test-heal, quarantine, status: done, note: built and tested with a fake LLM; first real run pending}
+  - {id: STEP_7, type: step, name: Step 7 ledger evaluator gold DAG UI, status: pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
   - {from: D_REFERENCE, to: C_LANDING, rel: input_of}
@@ -241,3 +254,25 @@ edges:
   - {from: STEP_3, to: STEP_4, rel: next}
   - {from: STEP_4, to: STEP_5, rel: next}
   - {from: STEP_5, to: STEP_6, rel: next}
+  - {from: C_SILVER_CONTRACT, to: A_SILVER_AGENTS, rel: trusted_static_input_of}
+  - {from: C_SILVER_PLAN, to: A_SILVER_AGENTS, rel: trusted_static_input_of}
+  - {from: D_SPEC_JSON, to: C_SILVER_PLAN, rel: approved_version_required_by}
+  - {from: CFG_PACK_UTIL, to: C_SILVER_PLAN, rel: vocabulary_precedence_flags_from}
+  - {from: D_BRONZE, to: C_SILVER_PREPARE, rel: input_of}
+  - {from: C_MASKING, to: C_SILVER_PREPARE, rel: masks_personal_data_and_free_text_before_transform}
+  - {from: C_SILVER_LOOP, to: A_SILVER_AGENTS, rel: runs}
+  - {from: C_SILVER_LOOP, to: C_SILVER_GATES, rel: deterministic_gates}
+  - {from: C_SILVER_LOOP, to: C_STATIC_CHECK, rel: uses_silver_mode}
+  - {from: C_SILVER_LOOP, to: C_SANDBOX, rel: uses}
+  - {from: C_SILVER_LOOP, to: C_CODEGEN_REGISTRY, rel: reuses_by_plan_fingerprint}
+  - {from: C_SILVER_LOOP, to: T_APPROVAL, rel: opens_gate2_silver_generation_failed}
+  - {from: C_SILVER, to: C_SILVER_LOOP, rel: runs_per_entity_in_dependency_order}
+  - {from: C_SILVER, to: C_SILVER_PLAN, rel: uses}
+  - {from: C_SILVER, to: C_SILVER_PREPARE, rel: uses}
+  - {from: C_SILVER, to: D_SILVER, rel: writes}
+  - {from: C_SILVER, to: D_QUARANTINE, rel: writes}
+  - {from: C_SILVER, to: D_SILVER_RECON, rel: writes}
+  - {from: D_BRONZE_RECON, to: C_SILVER, rel: green_required_by}
+  - {from: C_SILVER, to: L_SILVER, rel: implements}
+  - {from: S_RUN_SILVER, to: C_SILVER, rel: runs}
+  - {from: DEC_SILVER_PER_ENTITY, to: C_SILVER_LOOP, rel: shapes}
