@@ -1,0 +1,32 @@
+metadata:
+  name: telecom_min
+  version: "0.1"
+  domain: telecom
+  description: Minimal proof pack used by the engine generality tests.
+entities:
+  call_record:
+    description: One voice call.
+    fields:
+      subscriber_id: {role: reference_key, type: string}
+      call_start: {role: event_timestamp, type: timestamp}
+      duration_sec: {role: measurement, type: number}
+  subscriber:
+    description: Customer line.
+    fields:
+      subscriber_id: {role: entity_id, type: string}
+      subscriber_name: {role: personal_data, type: string}
+      plan: {role: status, type: string}
+reason_codes:
+  - {code: MISSING_DURATION, action: QUARANTINE, description: Call has no duration.}
+  - {code: NEGATIVE_DURATION, action: QUARANTINE, description: Duration below zero.}
+  - {code: UNKNOWN_SUBSCRIBER, action: QUARANTINE, description: Subscriber not in the subscriber list.}
+rules:
+  - {id: duration_present, type: not_null, entity: call_record, field: duration_sec, reason_code: MISSING_DURATION}
+  - {id: duration_non_negative, type: range, entity: call_record, field: duration_sec, min: 0, reason_code: NEGATIVE_DURATION}
+  - id: subscriber_exists
+    type: reference
+    entity: call_record
+    field: subscriber_id
+    ref_entity: subscriber
+    ref_field: subscriber_id
+    reason_code: UNKNOWN_SUBSCRIBER

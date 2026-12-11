@@ -1,0 +1,7 @@
+tariff_code,tariff_name,rate_type,peak_rate_gbp_per_kwh,offpeak_rate_gbp_per_kwh,offpeak_start,offpeak_end,standing_charge_gbp_per_day,effective_from,effective_to
+STD,Standard Flat,FLAT,0.145,0.145,,,0.25,2012-01-01,2013-04-01
+STD,Standard Flat,FLAT,0.152,0.152,,,0.26,2013-04-01,
+TOU,Time of Use,TOU,0.18,0.09,00:30,07:30,0.25,2012-01-01,2013-04-01
+TOU,Time of Use,TOU,0.188,0.094,00:30,07:30,0.26,2013-04-01,
+PREPAY,Prepayment Flat,FLAT,0.16,0.16,,,0.0,2012-01-01,2013-04-01
+PREPAY,Prepayment Flat,FLAT,0.165,0.165,,,0.0,2013-04-01,

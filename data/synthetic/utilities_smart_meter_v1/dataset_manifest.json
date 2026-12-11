@@ -1,0 +1,117 @@
+{
+  "dataset": "utilities_smart_meter_v1",
+  "generator_version": "1.0.0",
+  "seed": 20261208,
+  "window": {
+    "start": "2013-03-27T00:00:00",
+    "days": 10,
+    "intervals_per_meter": 480,
+    "interval_minutes": 30
+  },
+  "tariff_change_date": "2013-04-01",
+  "meters": {
+    "planned": 20,
+    "replaced": 3,
+    "customers": 20
+  },
+  "source_conventions": {
+    "mdm_halfhourly_readings_20130327_20130405.csv": "long CSV, comma, header; DateTime marks the END of the half-hour (LCL convention, UTC/GMT); KWH is space padded; blank means no reading",
+    "ami_gateway_payloads_20130327_20130405.json": "JSON object with batches[] and events[]; batch declares unit (kWh or Wh) and timestamp_basis=interval_start; timestamps ISO 8601 UTC",
+    "ami_voltage_halfhourly_20130327_20130405.parquet": "voltage per meter per half-hour; interval_start_utc is the START of the half-hour (UTC); null means no valid voltage",
+    "field_operations_20130327_20130405.xlsx": "sheets MeterRegistry and FieldReads; register reads are cumulative kWh; ReadDate may be text in a few rows"
+  },
+  "reconciliation": {
+    "landed": 19451,
+    "expected_silver": 18511,
+    "expected_quarantine": 940,
+    "balances": true
+  },
+  "expected_by_reason": {
+    "BAD_TIMESTAMP": 13,
+    "DUP_CONFLICT": 20,
+    "DUP_EXACT": 108,
+    "INVALID_TARIFF_CODE": 2,
+    "MISSING_VALUE": 718,
+    "NEG_CONSUMPTION": 13,
+    "ORPHAN_METER": 30,
+    "OUTLIER_SPIKE": 13,
+    "REGISTER_DECREASE": 2,
+    "RETIRED_METER_READING": 10,
+    "UNKNOWN_CUSTOMER": 1,
+    "VOLTAGE_OUT_OF_RANGE": 10
+  },
+  "expected_by_flag": {
+    "DATE_PARSED": 3,
+    "PII_MASKED": 14,
+    "SCHEMA_MAPPED": 48,
+    "UNIT_CONVERTED": 48
+  },
+  "origin_counts": {
+    "CLEAN": 18398,
+    "NATURAL": 718,
+    "INJECTED": 335
+  },
+  "gap_report": {
+    "total_missing_intervals": 700,
+    "by_cause": {
+      "BAD_TIMESTAMP": 13,
+      "NEG_CONSUMPTION": 13,
+      "OUTLIER_SPIKE": 13,
+      "GAP_EXPLAINED": 20,
+      "DUP_CONFLICT": 10,
+      "MISSING_VALUE": 605,
+      "GAP_UNEXPLAINED": 26
+    }
+  },
+  "files": {
+    "source_extracts/mdm_halfhourly_readings_20130327_20130405.csv": {
+      "sha256": "220e05de65030ad76fc4e05954b916e76bcc7fd4b18c71ffb0f69a1d779a3e38",
+      "bytes": 308393,
+      "landed_records": 6798,
+      "expected_silver": 6043,
+      "expected_quarantine": 755
+    },
+    "source_extracts/ami_gateway_payloads_20130327_20130405.json": {
+      "sha256": "99a772d10f730cea137f498a256da4b6ff642879cf76daa6be7c5615aef59917",
+      "bytes": 297395,
+      "landed_records": 2927,
+      "expected_silver": 2870,
+      "expected_quarantine": 57
+    },
+    "source_extracts/ami_voltage_halfhourly_20130327_20130405.parquet": {
+      "sha256": "59a61ab26fc2beb03418399d5241c7f36b633c3e2c97d2be3537d55b29706255",
+      "bytes": 51977,
+      "landed_records": 9600,
+      "expected_silver": 9477,
+      "expected_quarantine": 123
+    },
+    "source_extracts/field_operations_20130327_20130405.xlsx": {
+      "sha256": "81bd3aba5d25bbde64040a996b9c582ff3303b71cc21cf354fb31ed87c05ca51",
+      "bytes": 9165,
+      "landed_records": 76,
+      "expected_silver": 73,
+      "expected_quarantine": 3
+    },
+    "reference_data/customer_master.csv": {
+      "sha256": "ee2053b758f6e4257613659cb266117f2e1158a1a8a2d67eb3bc4f7700e46b0e",
+      "bytes": 2543,
+      "landed_records": 20,
+      "expected_silver": 20,
+      "expected_quarantine": 0
+    },
+    "reference_data/tariff_master.csv": {
+      "sha256": "e96e0fa9fde0eb8e520ffae7dfcb1921ffede1a1699efaffc8b4e7f20ad98ebe",
+      "bytes": 535,
+      "landed_records": 6,
+      "expected_silver": 6,
+      "expected_quarantine": 0
+    },
+    "reference_data/customer_tariff.csv": {
+      "sha256": "28a084f2485aa4b31b105b18c053ca468084db2df1c973e4295420aba7c44e79",
+      "bytes": 720,
+      "landed_records": 24,
+      "expected_silver": 22,
+      "expected_quarantine": 2
+    }
+  }
+}

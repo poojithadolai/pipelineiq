@@ -1,0 +1,19 @@
+reason_code,applies_to,expected_action,description
+MISSING_VALUE,"reading, voltage",QUARANTINE,"The record has no measurement value (blank, null or '?')."
+DUP_EXACT,reading,QUARANTINE,"Same meter and interval, same value, seen again. The first copy is kept, later copies are quarantined."
+DUP_CONFLICT,reading,QUARANTINE,"Same meter and interval with different values. Neither is trusted, both are quarantined."
+NEG_CONSUMPTION,reading,QUARANTINE,Negative energy for an interval.
+OUTLIER_SPIKE,reading,QUARANTINE,Energy above the plausible maximum for one interval.
+BAD_TIMESTAMP,reading,QUARANTINE,"Timestamp is not a valid date and time, or lies in the future."
+ORPHAN_METER,reading,QUARANTINE,Meter is not in the meter registry.
+RETIRED_METER_READING,reading,QUARANTINE,Reading arrives under a meter ID after that meter was replaced.
+VOLTAGE_OUT_OF_RANGE,voltage,QUARANTINE,Voltage outside the plausible range.
+INVALID_TARIFF_CODE,customer_tariff,QUARANTINE,Tariff code does not exist in the tariff master.
+UNKNOWN_CUSTOMER,meter_registry,QUARANTINE,Registry row points to a customer that does not exist.
+REGISTER_DECREASE,field_read,QUARANTINE,A cumulative register read is lower than the previous read of the same meter.
+UNIT_MISMATCH,reading,CORRECT,"Batch reports Wh instead of kWh. Convert and keep, flag UNIT_CONVERTED."
+SCHEMA_DRIFT,reading,CORRECT,"Batch uses renamed field names. Map the fields and keep, flag SCHEMA_MAPPED."
+DATE_FORMAT_VARIANT,field_read,CORRECT,"Date stored as text in another format. Parse and keep, flag DATE_PARSED."
+PII_IN_TEXT,field_read,MASK,"Free text contains personal data. Mask before any LLM sees it, flag PII_MASKED."
+GAP_EXPLAINED,gap report,REPORT,Interval rows are absent and an outage event covers the period.
+GAP_UNEXPLAINED,gap report,REPORT,Interval rows are absent and no event explains it.

@@ -1,0 +1,6 @@
+.env
+.venv/
+airflow_home/
+data/lake/
+__pycache__/
+*.pyc

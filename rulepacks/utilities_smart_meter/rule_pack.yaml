@@ -1,0 +1,197 @@
+metadata:
+  name: utilities_smart_meter
+  version: "1.0"
+  domain: utilities
+  description: Smart-meter consumption and voltage pipeline with tariff-based daily billing.
+
+entities:
+  meter_reading:
+    description: Half-hourly energy consumption reading for one meter.
+    fields:
+      meter_id: {role: reference_key, type: string, description: Meter that produced the reading.}
+      interval_start: {role: event_timestamp, type: timestamp, description: "Start of the half-hour interval, UTC."}
+      energy_kwh: {role: measurement, type: number, description: "Energy consumed in the interval, kWh."}
+      declared_unit: {role: unit, type: string, description: "Unit declared by the source: kWh or Wh."}
+  voltage_reading:
+    description: Half-hourly voltage reading for one meter.
+    fields:
+      meter_id: {role: reference_key, type: string}
+      interval_start: {role: event_timestamp, type: timestamp}
+      voltage_v: {role: measurement, type: number, description: Voltage in volts.}
+  meter_event:
+    description: Operational event reported by a meter or gateway (outage, restore, replacement, tamper).
+    fields:
+      event_id: {role: entity_id, type: string}
+      meter_id: {role: reference_key, type: string}
+      event_timestamp: {role: event_timestamp, type: timestamp}
+      event_type: {role: status, type: string}
+      details: {role: free_text, type: string}
+  manual_read:
+    description: Cumulative register reading taken by a field engineer.
+    fields:
+      read_id: {role: entity_id, type: string}
+      meter_id: {role: reference_key, type: string}
+      read_date: {role: event_timestamp, type: timestamp}
+      register_kwh: {role: measurement, type: number, description: "Cumulative dial reading, kWh."}
+      read_by: {role: personal_data, type: string}
+      notes: {role: free_text, type: string}
+  meter_registry:
+    description: Installed meters, their customer and installation window.
+    fields:
+      meter_id: {role: entity_id, type: string}
+      customer_id: {role: reference_key, type: string}
+      installed_at: {role: event_timestamp, type: timestamp}
+      removed_at: {role: event_timestamp, type: timestamp}
+      status: {role: status, type: string}
+      replaced_by_meter_id: {role: reference_key, type: string}
+      reading_channel: {role: status, type: string}
+  customer:
+    description: Customer master data.
+    fields:
+      customer_id: {role: entity_id, type: string}
+      full_name: {role: personal_data, type: string}
+      address_line: {role: personal_data, type: string}
+      city: {role: personal_data, type: string}
+      postcode: {role: personal_data, type: string}
+      email: {role: personal_data, type: string}
+      phone_number: {role: personal_data, type: string}
+      customer_status: {role: status, type: string}
+      created_date: {role: event_timestamp, type: date}
+  customer_tariff:
+    description: Tariff assigned to a customer for a period.
+    fields:
+      customer_id: {role: reference_key, type: string}
+      tariff_code: {role: reference_key, type: string}
+      effective_from: {role: event_timestamp, type: date}
+      effective_to: {role: event_timestamp, type: date}
+  tariff:
+    description: Tariff versions with rates and standing charge.
+    fields:
+      tariff_code: {role: entity_id, type: string}
+      peak_rate_gbp_per_kwh: {role: measurement, type: number}
+      offpeak_rate_gbp_per_kwh: {role: measurement, type: number}
+      offpeak_start: {role: status, type: string}
+      offpeak_end: {role: status, type: string}
+      standing_charge_gbp_per_day: {role: measurement, type: number}
+      effective_from: {role: event_timestamp, type: date}
+      effective_to: {role: event_timestamp, type: date, description: Exclusive end of the version.}
+
+conventions:
+  - id: timestamp_normalisation
+    description: >-
+      Normalise every timestamp to the START of the interval in UTC. Sources that label an interval by
+      its end are shifted back by one interval.
+    params: {target: interval_start, timezone: UTC, interval_minutes: 30, end_labelled_shift_intervals: 1}
+  - id: billing_day
+    description: A billing day is the UTC calendar day of the interval start.
+    params: {definition: utc_day_of_interval_start}
+  - id: unit_conversion
+    description: Readings declared in Wh are divided by 1000 to kWh and flagged.
+    params: {from_unit: Wh, to_unit: kWh, divisor: 1000, flag: UNIT_CONVERTED}
+  - id: cleaning_not_quarantine
+    description: Whitespace padding and float noise are fixed by cleaning; they never cause quarantine.
+    params: {}
+
+reason_codes:
+  - {code: MISSING_VALUE, action: QUARANTINE, description: Record has no measurement value.}
+  - {code: DUP_EXACT, action: QUARANTINE, description: Later copy of an exact duplicate; the first copy is kept.}
+  - {code: DUP_CONFLICT, action: QUARANTINE, description: Same key with different values; all copies are quarantined.}
+  - {code: NEG_CONSUMPTION, action: QUARANTINE, description: Negative energy value.}
+  - {code: OUTLIER_SPIKE, action: QUARANTINE, description: Energy above the maximum plausible value per interval.}
+  - {code: BAD_TIMESTAMP, action: QUARANTINE, description: Timestamp is not a valid date or time.}
+  - {code: ORPHAN_METER, action: QUARANTINE, description: Meter is not in the meter registry.}
+  - {code: RETIRED_METER_READING, action: QUARANTINE, description: Reading lies outside the meter's install and removal window.}
+  - {code: VOLTAGE_OUT_OF_RANGE, action: QUARANTINE, description: Voltage outside the valid range.}
+  - {code: INVALID_TARIFF_CODE, action: QUARANTINE, description: Tariff code does not exist in the tariff master.}
+  - {code: UNKNOWN_CUSTOMER, action: QUARANTINE, description: Customer does not exist in the customer master.}
+  - {code: REGISTER_DECREASE, action: QUARANTINE, description: Cumulative register reading decreased for a meter.}
+  - {code: UNIT_CONVERTED, action: FLAG, description: Value converted from Wh to kWh.}
+  - {code: SCHEMA_MAPPED, action: FLAG, description: Drifted source field names mapped to the canonical fields.}
+  - {code: DATE_PARSED, action: FLAG, description: Text date parsed into a timestamp.}
+  - {code: PII_MASKED, action: FLAG, description: Personal data found in free text and masked.}
+
+rules:
+  - {id: energy_present, type: not_null, entity: meter_reading, field: energy_kwh, reason_code: MISSING_VALUE}
+  - {id: energy_non_negative, type: range, entity: meter_reading, field: energy_kwh, min: 0.0, reason_code: NEG_CONSUMPTION}
+  - {id: energy_max_per_interval, type: range, entity: meter_reading, field: energy_kwh, max: 25.0, reason_code: OUTLIER_SPIKE}
+  - {id: reading_timestamp_valid, type: not_null, entity: meter_reading, field: interval_start, reason_code: BAD_TIMESTAMP, description: Applies to the parsed timestamp; unparseable text becomes null.}
+  - {id: voltage_present, type: not_null, entity: voltage_reading, field: voltage_v, reason_code: MISSING_VALUE}
+  - {id: voltage_range, type: range, entity: voltage_reading, field: voltage_v, min: 180.0, max: 280.0, reason_code: VOLTAGE_OUT_OF_RANGE}
+  - {id: voltage_timestamp_valid, type: not_null, entity: voltage_reading, field: interval_start, reason_code: BAD_TIMESTAMP}
+  - {id: manual_read_date_valid, type: not_null, entity: manual_read, field: read_date, reason_code: BAD_TIMESTAMP}
+  - {id: reading_duplicate_exact, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: keep_first, reason_code: DUP_EXACT}
+  - {id: reading_duplicate_conflict, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: quarantine_all_on_conflict, reason_code: DUP_CONFLICT}
+  - id: reading_meter_registered
+    type: reference
+    entity: meter_reading
+    field: meter_id
+    ref_entity: meter_registry
+    ref_field: meter_id
+    reason_code: ORPHAN_METER
+  - id: voltage_meter_registered
+    type: reference
+    entity: voltage_reading
+    field: meter_id
+    ref_entity: meter_registry
+    ref_field: meter_id
+    reason_code: ORPHAN_METER
+  - id: reading_inside_install_window
+    type: validity_window
+    entity: meter_reading
+    field: interval_start
+    join_field: meter_id
+    ref_entity: meter_registry
+    ref_join_field: meter_id
+    ref_start_field: installed_at
+    ref_end_field: removed_at
+    reason_code: RETIRED_METER_READING
+  - id: voltage_inside_install_window
+    type: validity_window
+    entity: voltage_reading
+    field: interval_start
+    join_field: meter_id
+    ref_entity: meter_registry
+    ref_join_field: meter_id
+    ref_start_field: installed_at
+    ref_end_field: removed_at
+    reason_code: RETIRED_METER_READING
+  - id: registry_customer_exists
+    type: reference
+    entity: meter_registry
+    field: customer_id
+    ref_entity: customer
+    ref_field: customer_id
+    reason_code: UNKNOWN_CUSTOMER
+  - id: assigned_tariff_exists
+    type: reference
+    entity: customer_tariff
+    field: tariff_code
+    ref_entity: tariff
+    ref_field: tariff_code
+    reason_code: INVALID_TARIFF_CODE
+  - id: register_never_decreases
+    type: monotonic_non_decreasing
+    entity: manual_read
+    field: register_kwh
+    partition_by: [meter_id]
+    order_by: read_date
+    reason_code: REGISTER_DECREASE
+
+aggregates:
+  - id: daily_usage
+    description: Daily consumption and estimated charge per customer.
+    source_entity: meter_reading
+    group_by: [meter_registry.customer_id]
+    time_bucket: {field: meter_reading.interval_start, unit: day}
+    measures:
+      - {name: total_kwh, function: sum, field: meter_reading.energy_kwh}
+      - {name: intervals_present, function: count_distinct, field: meter_reading.interval_start}
+      - {name: intervals_expected, function: derived, description: Expected intervals per day per meter.}
+      - {name: completeness_pct, function: derived, description: "Present over expected intervals, in percent."}
+      - {name: estimated_charge_gbp, function: derived, description: Usage times rate plus standing charge.}
+    parameters: {expected_intervals_per_day: 48, offpeak_timezone: UTC}
+    business_rules:
+      - {id: tariff_version_in_force, description: Use the tariff version in force on the billing day.}
+      - {id: offpeak_in_utc, description: Off-peak windows are evaluated in UTC.}
+      - {id: no_valid_tariff_no_charge, description: A customer without a valid tariff on the billing day gets no charge.}
+      - {id: expected_intervals, description: One billing day holds 48 half-hour intervals per meter.}

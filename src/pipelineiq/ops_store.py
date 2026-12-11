@@ -1,0 +1,115 @@
+"""Ops store (PostgreSQL ``pipelineiq_ops``): runs, file registry, prompt audit, agent actions.
+
+Every function takes the DSN (``settings.ops_db_dsn``) and uses a short-lived connection
+that commits on success and rolls back on error.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import psycopg2
+from psycopg2.extras import Json
+
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "ops_schema.sql"
+
+
+@contextmanager
+def connect(dsn: str) -> Iterator[Any]:
+    """Yield a psycopg2 connection; commit on success, roll back on error, always close."""
+    conn = psycopg2.connect(dsn)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def apply_schema(dsn: str, schema_path: Path = SCHEMA_PATH) -> None:
+    """Apply the idempotent ops schema."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(schema_path.read_text(encoding="utf-8"))
+
+
+def create_run(dsn: str, run_id: str, rule_pack: str, status: str = "running") -> None:
+    """Insert a new pipeline run; a duplicate run_id raises ``psycopg2.IntegrityError``."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO pipeline_run (run_id, status, rule_pack) VALUES (%s, %s, %s)",
+            (run_id, status, rule_pack),
+        )
+
+
+def set_run_status(dsn: str, run_id: str, status: str) -> None:
+    """Update the status of an unfinished run."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("UPDATE pipeline_run SET status = %s WHERE run_id = %s", (status, run_id))
+
+
+def finish_run(dsn: str, run_id: str, status: str) -> None:
+    """Set the final status and finished_at timestamp."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE pipeline_run SET status = %s, finished_at = now() WHERE run_id = %s",
+            (status, run_id),
+        )
+
+
+def register_file(
+    dsn: str,
+    run_id: str,
+    file_name: str,
+    role: str,
+    landed_path: str,
+    sha256: str,
+    size_bytes: int,
+    manifest_sha256: str | None,
+    checksum_ok: bool,
+) -> None:
+    """Record a landed file (upsert on run_id + file_name)."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO source_file_registry
+                (run_id, file_name, role, landed_path, sha256, size_bytes, manifest_sha256, checksum_ok)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, file_name) DO UPDATE SET
+                role = EXCLUDED.role, landed_path = EXCLUDED.landed_path, sha256 = EXCLUDED.sha256,
+                size_bytes = EXCLUDED.size_bytes, manifest_sha256 = EXCLUDED.manifest_sha256,
+                checksum_ok = EXCLUDED.checksum_ok
+            """,
+            (run_id, file_name, role, landed_path, sha256, size_bytes, manifest_sha256, checksum_ok),
+        )
+
+
+def log_prompt(
+    dsn: str, run_id: str, agent: str, prompt_masked: str, masked_entity_counts: Mapping[str, int]
+) -> int:
+    """Audit a masked prompt; returns the log id."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO prompt_audit_log (run_id, agent, prompt_masked, masked_entity_counts)
+            VALUES (%s, %s, %s, %s) RETURNING id
+            """,
+            (run_id, agent, prompt_masked, Json(dict(masked_entity_counts))),
+        )
+        return int(cur.fetchone()[0])
+
+
+def log_agent_action(
+    dsn: str, run_id: str, agent: str, action: str, detail: Mapping[str, Any], outcome: str
+) -> int:
+    """Record an agent action; returns the log id."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO agent_action_log (run_id, agent, action, detail, outcome)
+            VALUES (%s, %s, %s, %s, %s) RETURNING id
+            """,
+            (run_id, agent, action, Json(dict(detail)), outcome),
+        )
+        return int(cur.fetchone()[0])

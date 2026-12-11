@@ -1,0 +1,25 @@
+# Column-level PII policy for the utilities smart-meter rule pack.
+# known_entity_sources: files whose values are known PII; ENTITY_TYPE -> columns to harvest at run time.
+# columns:
+#   action: mask  -> the column is sensitive.
+#   entity        -> the whole value is replaced by <ENTITY>.
+#   mode: scan    -> free text; the masking gate detects and replaces entities inside it.
+entities: [PERSON, PHONE_NUMBER, EMAIL_ADDRESS, UK_POSTCODE, STREET_ADDRESS, CITY]
+known_entity_sources:
+  - file: customer_master.csv
+    columns:
+      PERSON: [full_name]
+      STREET_ADDRESS: [address_line]
+      CITY: [city]
+      UK_POSTCODE: [postcode]
+      EMAIL_ADDRESS: [email]
+      PHONE_NUMBER: [phone_number]
+columns:
+  full_name: {action: mask, entity: PERSON}
+  address_line: {action: mask, entity: STREET_ADDRESS}
+  city: {action: mask, entity: CITY}
+  postcode: {action: mask, entity: UK_POSTCODE}
+  email: {action: mask, entity: EMAIL_ADDRESS}
+  phone_number: {action: mask, entity: PHONE_NUMBER}
+  ReadBy: {action: mask, entity: PERSON}
+  Notes: {action: mask, mode: scan}

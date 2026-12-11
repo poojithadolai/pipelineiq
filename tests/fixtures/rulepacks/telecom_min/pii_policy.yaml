@@ -1,0 +1,8 @@
+# Telecom proof pack: PII policy.
+entities: [PERSON]
+known_entity_sources:
+  - file: subscribers.csv
+    columns:
+      PERSON: [subscriber_name]
+columns:
+  subscriber_name: {action: mask, entity: PERSON}

@@ -1,0 +1,26 @@
+[project]
+name = "pipelineiq"
+version = "0.1.0"
+description = "Multi-agent data engineering accelerator for smart-meter pipelines"
+requires-python = ">=3.12"
+dependencies = [
+    "polars",
+    "pyarrow",
+    "openpyxl",
+    "duckdb",
+    "hvac",
+    "openai",
+    "psycopg2-binary",
+    "pyyaml",
+    "pydantic",
+    "presidio-analyzer",
+    "spacy",  # also run once: python -m spacy download en_core_web_sm
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["integration: needs a reachable Postgres ops database (skipped otherwise)"]

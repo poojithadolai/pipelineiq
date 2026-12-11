@@ -1,0 +1,94 @@
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from conftest import FakeOps
+from pydantic import BaseModel
+
+from pipelineiq.credentials import LLMCredentials
+from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM
+from pipelineiq.llm import LLMClient, LLMError
+
+CREDS = LLMCredentials(endpoint="https://e", api_key="k", model="gpt-6-luna")
+
+
+class FakeResponses:
+    def __init__(self, replies: list[Any]) -> None:
+        self.replies, self.calls = list(replies), []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(output_text=reply, usage=SimpleNamespace(total_tokens=7))
+
+
+class Verdict(BaseModel):
+    status: str
+    count: int
+
+
+def make(telecom_gate, *replies: Any) -> tuple[GuardedLLM, FakeResponses, FakeOps]:
+    fake, ops = FakeResponses(list(replies)), FakeOps()
+    client = LLMClient(CREDS, client=SimpleNamespace(responses=fake))
+    return GuardedLLM(client, telecom_gate, "run_t", "dsn", ops), fake, ops
+
+
+PROMPT = 'Column "Cy Poe Notes" holds the text: please call Ann Lee about the bill.'
+
+
+def test_gate_alters_the_name_on_its_own(telecom_gate) -> None:
+    assert "Cy Poe" not in telecom_gate.mask_text(PROMPT).text
+
+
+def test_identifier_reaches_llm_intact_while_pii_value_is_masked(telecom_gate) -> None:
+    llm, fake, ops = make(telecom_gate, "ok")
+    assert llm.complete(PROMPT, "profiler", identifiers=["Cy Poe Notes"]) == "ok"
+    sent = fake.calls[0]["input"]
+    assert 'Column "Cy Poe Notes"' in sent
+    assert "Ann Lee" not in sent and "<PERSON>" in sent
+    agent, logged, counts = ops.prompts[0]
+    assert agent == "profiler" and logged == sent and counts == {"PERSON": 1}
+
+
+def test_calls_are_logged_and_tokens_tracked_per_agent(telecom_gate) -> None:
+    llm, _, ops = make(telecom_gate, "a", "b", LLMError("boom"))
+    llm.complete("hello", "profiler")
+    llm.complete("hello", "planner")
+    with pytest.raises(LLMError):
+        llm.complete("hello", "planner")
+    assert dict(llm.tokens_by_agent) == {"profiler": 7, "planner": 7}
+    assert [(a, o) for a, _, _, o in ops.actions] == [("profiler", "ok"), ("planner", "ok"), ("planner", "error")]
+    assert ops.actions[0][2]["tokens"] == 7 and len(ops.prompts) == 3
+
+
+def test_instructions_are_masked_too(telecom_gate) -> None:
+    llm, fake, _ = make(telecom_gate, "ok")
+    llm.complete("hi", "profiler", instructions="Ask Bob Ray")
+    assert fake.calls[0]["instructions"] == "Ask <PERSON>"
+
+
+def test_complete_json_validates_and_sends_schema_names_intact(telecom_gate) -> None:
+    llm, fake, _ = make(telecom_gate, '```json\n{"status": "fine", "count": 2}\n```')
+    result = llm.complete_json("q", "profiler", Verdict)
+    assert result == Verdict(status="fine", count=2)
+    assert "status" in fake.calls[0]["instructions"] and "count" in fake.calls[0]["instructions"]
+
+
+def test_validation_failure_retries_once_with_error_appended(telecom_gate) -> None:
+    llm, fake, ops = make(telecom_gate, '{"status": "fine", "count": "many"}', '{"status": "fine", "count": 3}')
+    assert llm.complete_json("q", "profiler", Verdict).count == 3
+    assert len(fake.calls) == 2
+    assert "rejected" in fake.calls[1]["input"] and "count" in fake.calls[1]["input"]
+    assert [o for *_, o in ops.actions if o == "rejected"] == ["rejected"]
+
+
+def test_custom_validator_failure_is_retried_then_raises(telecom_gate) -> None:
+    def reject(_: Verdict) -> None:
+        raise ValueError("count must be positive")
+
+    llm, fake, _ = make(telecom_gate, '{"status": "a", "count": 0}', '{"status": "a", "count": 0}', "unused")
+    with pytest.raises(AgentOutputError, match="count must be positive"):
+        llm.complete_json("q", "profiler", Verdict, validate=reject)
+    assert len(fake.calls) == 2

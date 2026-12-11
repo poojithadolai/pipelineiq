@@ -1,0 +1,21 @@
+customer_id,full_name,address_line,city,postcode,email,phone_number,customer_status,created_date
+CUST0001,Jake Davies,"Flat 19C, Grace Path",Alexandramouth,S5B 8HU,hughgreen@example.net,(0114)4960759,ACTIVE,2009-03-06
+CUST0002,Hugh Bryan-Coleman,32 Nicholas Walk,North Victoria,EH0 5SP,holly26@example.com,+44(0)1632 960090,ACTIVE,2012-01-03
+CUST0003,Charles Smith-Tucker,42 Allen Streets,East Kimberley,HS52 7YW,freid@example.net,02074960408,ACTIVE,2012-10-14
+CUST0004,Mr Declan Kirk,0 Jacqueline Islands,South Laurentown,E84 1SG,akhtarsusan@example.com,+44(0)1614960072,ACTIVE,2011-01-18
+CUST0005,Mr Roger Leonard,824 Gillian Turnpike,Dixonbury,G7B 9GE,nicholas03@example.org,(0306)9990551,ACTIVE,2010-10-11
+CUST0006,Rachel Taylor,"Studio 02, Jenkins Shores",Ashleighstad,S3C 7UU,browngareth@example.com,029 2018395,ACTIVE,2009-08-29
+CUST0007,Jake White,746 Smith Valley,Howarthbury,M21 1YP,jeremychapman@example.org,+441614960235,ACTIVE,2012-06-17
+CUST0008,Miss Karen Wright,"Flat 48, Henry Inlet",West Oliverberg,B86 0YX,grantandrea@example.com,(028) 9018509,ACTIVE,2011-07-07
+CUST0009,Dr George Sutton,"Studio 1, Watson Lock",Taylorbury,G9 0BJ,simskaren@example.com,(0909) 8790803,ACTIVE,2010-04-25
+CUST0010,Sylvia Robson,027 Patrick Coves,Lake Joannaborough,DL3Y 4WP,fgregory@example.com,+44115 496 0656,ACTIVE,2012-05-15
+CUST0011,Georgia Smith,8 Lynda Meadow,North David,PL8R 8YZ,awhittaker@example.net,+44(0)1134960644,ACTIVE,2011-11-28
+CUST0012,Ian Howe,83 Anna Wells,Charlesburgh,SM9A 1SF,katyallen@example.com,+44(0)306 9990508,ACTIVE,2011-12-17
+CUST0013,Abdul Doherty,"Flat 46, Zoe Turnpike",Robinsonfort,E8D 1BY,rogersgeorge@example.net,+44151 496 0621,ACTIVE,2012-05-12
+CUST0014,Mr Danny Jackson,274 Cook Views,North Thomasville,IM1B 1DB,thompsonjasmine@example.com,0117 4960509,ACTIVE,2012-08-13
+CUST0015,Sian Phillips,742 Natalie Station,New Max,PR0 5SN,rosie39@example.net,+44(0)1184960001,ACTIVE,2012-09-03
+CUST0016,Toby Wilson,97 Diane Causeway,North Rossfurt,M67 8YU,oliver95@example.org,(0121) 4960635,ACTIVE,2012-06-23
+CUST0017,Christopher Thomas,"Flat 14s, Edwards Mills",Mortontown,B8W 3WT,yfreeman@example.net,+44118 496 0032,ACTIVE,2010-06-26
+CUST0018,Mrs Carol Hutchinson,81 Robinson Manor,Port Alan,SM4M 7EA,gsmith@example.com,01514960344,ACTIVE,2012-03-14
+CUST0019,Lauren Parsons,"Studio 72Z, George Cape",North Zoeport,TQ79 3YN,smithdonald@example.com,+44141 496 0804,ACTIVE,2011-06-16
+CUST0020,Ms Jodie Dennis,"Flat 5, Campbell Orchard",Claireton,TF65 0FZ,nhancock@example.org,+44(0)1632960201,ACTIVE,2012-04-30
