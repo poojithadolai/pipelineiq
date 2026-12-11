@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 82, edges: 79.
+Updated: 2026-12-11. Nodes: 84, edges: 81.
 
 ```mermaid
 flowchart LR
@@ -27,6 +27,8 @@ flowchart LR
     C_INVENTORY["profile_inventory.py  T##"]
     C_AGENT_BASE["agents/base.py  Agent"]
     C_AGENT_SPEC["agents/agent_spec.py"]
+    C_EVIDENCE["evidence.py  verbatim quote checks"]
+    C_APPROVAL_POLICY["ApprovalPolicy in rulepack.py + approval_policy in rule packs"]
     C_SPEC["spec.py  PipelineSpec"]
     C_CONFIDENCE["confidence.py"]
     C_SANDBOX["sandbox runner"]
@@ -108,6 +110,8 @@ flowchart LR
   CFG_PACK_UTIL -->|supplies_domain_brief| A_PROFILER
   A_PROFILER -->|writes| D_FINDINGS_JSON
   A_PROFILER -->|writes_on_failure| D_DEBUG
+  C_EVIDENCE -->|verifies_dismissal_quotes_fo| A_PROFILER
+  C_APPROVAL_POLICY -->|configures| C_CONFIDENCE
   C_RULEPACK -->|loads_and_validates| CFG_PACK_UTIL
   C_RULEPACK -->|loads_and_validates| CFG_PACK_TELECOM
   D_FINDINGS_JSON -->|input_of| A_PLANNER
@@ -200,6 +204,8 @@ Dashed boxes are pending (not built yet).
 | C_INVENTORY | profile_inventory.py (T## | done | src/pipelineiq/profile_inventory.py |
 | C_AGENT_BASE | agents/base.py (Agent | done | src/pipelineiq/agents/base.py |
 | C_AGENT_SPEC | agents/agent_spec.py | done | src/pipelineiq/agents/agent_spec.py |
+| C_EVIDENCE | evidence.py (verbatim quote checks) | done | src/pipelineiq/evidence.py |
+| C_APPROVAL_POLICY | ApprovalPolicy in rulepack.py + approval_policy in rule packs | done | src/pipelineiq/rulepack.py |
 | C_SPEC | spec.py (PipelineSpec) | pending | src/pipelineiq/spec.py |
 | C_CONFIDENCE | confidence.py | pending | src/pipelineiq/confidence.py |
 | C_SANDBOX | sandbox runner | pending |  |
@@ -293,6 +299,6 @@ Dashed boxes are pending (not built yet).
 | STEP_1 | Step 1 platform runtime | done |  |
 | STEP_2 | Step 2 ops store landing profile masking | done |  |
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
-| STEP_4 | Step 4 planner spec confidence approvals | pending |  |
+| STEP_4 | Step 4 planner spec confidence approvals | partial | items 0/0b and approval_policy loader done but uncommitted |
 | STEP_5 | Step 5 generate-test-heal loop | pending |  |
 | STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |

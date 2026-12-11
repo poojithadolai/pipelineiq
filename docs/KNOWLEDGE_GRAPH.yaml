@@ -33,6 +33,8 @@ nodes:
   - {id: C_INVENTORY, type: component, name: profile_inventory.py (T##, C###), path: src/pipelineiq/profile_inventory.py, status: done}
   - {id: C_AGENT_BASE, type: component, name: agents/base.py (Agent, Tool, run_loop), path: src/pipelineiq/agents/base.py, status: done}
   - {id: C_AGENT_SPEC, type: component, name: agents/agent_spec.py, path: src/pipelineiq/agents/agent_spec.py, status: done}
+  - {id: C_EVIDENCE, type: component, name: evidence.py (verbatim quote checks), path: src/pipelineiq/evidence.py, status: done, note: uncommitted}
+  - {id: C_APPROVAL_POLICY, type: component, name: ApprovalPolicy in rulepack.py + approval_policy in rule packs, path: src/pipelineiq/rulepack.py, status: done, note: uncommitted; loader only}
   - {id: C_SPEC, type: component, name: spec.py (PipelineSpec), path: src/pipelineiq/spec.py, status: pending}
   - {id: C_CONFIDENCE, type: component, name: confidence.py, path: src/pipelineiq/confidence.py, status: pending}
   - {id: C_SANDBOX, type: component, name: sandbox runner, status: pending}
@@ -94,7 +96,7 @@ nodes:
   - {id: STEP_1, type: step, name: Step 1 platform runtime, status: done}
   - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
-  - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: pending}
+  - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: partial, note: items 0/0b and approval_policy loader done but uncommitted}
   - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: pending}
   - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
 edges:
@@ -131,6 +133,8 @@ edges:
   - {from: CFG_PACK_UTIL, to: A_PROFILER, rel: supplies_domain_brief}
   - {from: A_PROFILER, to: D_FINDINGS_JSON, rel: writes}
   - {from: A_PROFILER, to: D_DEBUG, rel: writes_on_failure}
+  - {from: C_EVIDENCE, to: A_PROFILER, rel: verifies_dismissal_quotes_for}
+  - {from: C_APPROVAL_POLICY, to: C_CONFIDENCE, rel: configures}
   - {from: C_RULEPACK, to: CFG_PACK_UTIL, rel: loads_and_validates}
   - {from: C_RULEPACK, to: CFG_PACK_TELECOM, rel: loads_and_validates}
   - {from: D_FINDINGS_JSON, to: A_PLANNER, rel: input_of}

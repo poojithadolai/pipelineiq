@@ -1,4 +1,4 @@
-# PipelineIQ - project state (last updated 2026-12-11)
+# PipelineIQ - project state (last updated 2026-12-11, verified against repo)
 
 ## Owner and context
 - Poojitha Dolai, Software Engineer Trainee at Techwave (Hyderabad). Hackathon: Nalora Forge AI Hackathon, Theme 1 (Accelerators for Client Use Cases), Agentic + Data Engineering. Use case: Utilities smart-meter data.
@@ -15,7 +15,7 @@
 | 3b | Agent definitions as markdown, tool loop with JSON protocol | Done | 112 tests |
 | 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
 | 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
-| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | NOT DONE - interrupted when credits ran out; repo was restored to the end of Step 3d (verify with git status; remove partial leftovers only after asking the user) | spec in `docs/STEP_4_PLAN.md` |
+| 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | PARTIAL - items 0, 0b and the approval_policy loader (part of 3) exist as UNCOMMITTED changes in the working tree (131 passed, 1 skipped). Not started: spec.py, planner agent, confidence.py, approval_request table, approvals/run_planner scripts | spec in `docs/STEP_4_PLAN.md` |
 | 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Pending | |
 | 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
@@ -37,8 +37,7 @@ Landing copies source files untouched with sha256 and registers them. A determin
 
 ## Known gaps and limitations
 - `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.
-- Profile relationship discovery requires a near-unique target column, so `customer_tariff.tariff_code` -> `tariff_master.tariff_code` (versioned table) is not detected. Fix is item 0 of Step 4.
-- The Profiler flags blank open-ended dates (effective_to, RemovedAt) as missing_values; fix is item 0b of Step 4 (domain brief sentence).
+- Step 4 items 0 (relationships to versioned/keyed tables, profiler.py) and 0b (domain brief blank-date sentence, profiler.md, verbatim-quote check in evidence.py) are implemented but uncommitted; not yet verified with a real LLM run.
 - Masking over-masks some harmless words (e.g. "Meter" at the start of a note); safe direction, low priority.
 - The profile stage measures no PII recall; the evaluator will later score masking against `pii_ground_truth.csv`.
 - Gold charge on incomplete days is computed on available intervals; the scorecard must show completeness.
@@ -52,5 +51,6 @@ Landing copies source files untouched with sha256 and registers them. A determin
 - Zone.Identifier files appear when dragging files from Windows into WSL; delete with `find ~/pipelineiq -name "*Zone.Identifier" -delete`.
 
 ## Open items
-- Confirm git history: a commit "Step 3b-3d ..." should exist; `.env`, `.venv`, `data/lake`, `airflow_home` must stay out of git.
+- Commit or discard the uncommitted Step 4 partial work (9 modified files + src/pipelineiq/evidence.py); ask the user.
+- Git history: a commit "Step 3b-3d ..." should exist; `.env`, `.venv`, `data/lake`, `airflow_home` must stay out of git.
 - Airflow 3.3.2 is installed but no DAG exists yet; keep it stopped until Step 6 (memory).
