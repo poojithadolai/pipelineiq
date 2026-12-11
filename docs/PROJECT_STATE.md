@@ -16,7 +16,7 @@
 | 3c | Deterministic signals (S001..) with accounting rule | Done | 122 tests |
 | 3d | Column/table ids (C001/T01), size-capped tools, debug transcript, max_steps 12 | Done | 127 passed, 1 skipped. Real run: 8 steps, 69.7k tokens, 58/58 roles, 30 findings, 24 signals dismissed |
 | 4 | Planner agent, pipeline spec, deterministic confidence, approval gate | Built, awaiting first real LLM run | 188 passed, 1 skipped after Steps 4b-4d (scripted fake LLM, telecom plan end to end, Postgres approval test). Real run not yet done: user runs `run_planner.py` and reviews decisions BEFORE approving |
-| 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | 5a done (infrastructure, 253 passed, 1 skipped); 5b (run_bronze.py, reconciliation) in progress | |
+| 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Built (5a infrastructure, 5b Bronze orchestration + reconciliation); 264 passed, 1 skipped with a fake LLM. First real run pending (user runs `run_bronze.py`) | |
 | 6 | Silver + Quarantine, Ledger, evaluator vs answer key, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
 ## Architecture in one paragraph
@@ -56,9 +56,20 @@ Landing copies source files untouched with sha256 and registers them. A determin
 - `codegen/bronze_loop.py` `run_table`: generate code -> generate tests -> static check -> sandbox loader -> sandbox tests -> heal (max 3) -> approval_request `BRONZE_<T##>` (gate 2, summary "bronze_generation_failed"). A registry hit re-runs the stored code and tests with NO LLM (the GuardedLLM is created lazily). The tested candidate Parquet is the Bronze output.
 - Agents (`agents/codegen_agents.py`): CodeGenerator (sees contract, table descriptor, profile tools; never tests), TestGenerator (sees contract + landing facts without values; never code), Healer (code + diagnosis only; returns code only, cannot edit tests). Healer code is protected as identifiers, not trusted, so masking still applies to test output.
 
+- 5b: `codegen/bronze.py` `run_bronze` requires `pipeline_spec.approved.json` of THAT run (content hash re-checked; a draft alone or an older run's spec is refused), runs `run_table` per spec table, then `reconcile` (Bronze rows == landed rows == profile rows per table, record_ref sets equal and unique, totals equal) and writes `bronze/run_id=<id>/reconciliation.json`; `require_reconciled` fails loudly (exit code 1). A failed table keeps its approval_request (`BRONZE_T##`) and the run is "incomplete"; Silver must not start. A second invocation reuses the registry and makes zero LLM calls (the GuardedLLM, Vault and masking gate are created lazily).
+- Contract checked on the real landed data (no LLM): a hand-written flattening loader for the JSON readings/events tables reproduced the deterministic reader's Bronze exactly through the sandbox.
+
+## How to run Step 5 (WSL, from `~/pipelineiq`)
+1. `sudo service postgresql start`; Terminal 1: Vault dev server as in the runbook; Terminal 2: `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh`.
+2. `python scripts/ops/init_ops_db.py` (schema already includes approval_request and prompt_audit_log.trusted_static).
+3. Run `python scripts/pipeline/run_through_plan.py` (or reuse a landed run) then `python scripts/pipeline/show_spec.py`, `python scripts/pipeline/approvals.py list --status pending`, approve, `python scripts/pipeline/approvals.py finalize <run_id>`.
+4. `python scripts/pipeline/run_bronze.py <run_id>` (real LLM for tables without a stored loader). Re-run it: zero LLM calls, same Bronze.
+5. Output: `data/lake/bronze/run_id=<id>/T##.parquet` + `reconciliation.json`; generated code under `data/lake/generated/<fingerprint>/v<N>/`. If a table fails 3 heals: `approvals.py list --status pending` shows `BRONZE_T##` with the diagnosis; `data/lake/debug/run_id=<id>/` holds agent transcripts.
+
 ## Known gaps and limitations
 - `readers.py` `read_ami_json` hardcodes the AMI JSON shape (batches/readings/events). It is excluded from the domain-word test. Step 5 generated loaders are meant to replace per-source loader logic.
 - Step 4 (incl. items 0 and 0b) is not yet verified with a real LLM run. Expected: MDM CSV timestamp (END, shift -30 min) is an approval-required timestamp_semantics decision; the Wh batch is a declared unit and HIGH.
+- Step 5 limits: the sandbox is not a hard security boundary (no chroot); the Gate-2 approval for a failed Bronze table is recorded but nothing consumes its decision yet (retry after approval is manual: fix, delete the failed registry version or re-run); tests and the reconciliation oracle rely on `readers.read_source` (incl. the hard-coded JSON reader) until a generic structure-driven oracle replaces it; Bronze `load_ts` is a string.
 - Nested JSON fields without a column id (e.g. batch `unit`) can only be cited as `value:T##=text`; the Planner may find unit_convert's `unit_source` awkward there (then it must mark the decision inferred).
 - Masking over-masks some harmless words (e.g. "Meter" at the start of a note); safe direction, low priority.
 - The profile stage measures no PII recall; the evaluator will later score masking against `pii_ground_truth.csv`.

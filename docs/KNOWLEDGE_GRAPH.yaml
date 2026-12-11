@@ -14,7 +14,7 @@ nodes:
   # --- layers
   - {id: L_LANDING, type: layer, name: Landing, status: done}
   - {id: L_PROFILE, type: layer, name: Profile, status: done}
-  - {id: L_BRONZE, type: layer, name: Bronze, status: in_progress}
+  - {id: L_BRONZE, type: layer, name: Bronze, status: done}
   - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: pending}
   - {id: L_LEDGER, type: layer, name: Reconciliation ledger, status: pending}
   - {id: L_GOLD, type: layer, name: Gold, status: pending}
@@ -42,10 +42,12 @@ nodes:
   - {id: C_CONTRACT, type: component, name: codegen/contract.py (Bronze contract text), path: src/pipelineiq/codegen/contract.py, status: done}
   - {id: C_CODEGEN_REGISTRY, type: component, name: codegen/registry.py (generated code store, fingerprint reuse), path: src/pipelineiq/codegen/registry.py, status: done}
   - {id: C_STATIC_CHECK, type: component, name: codegen/static_check.py (AST reviewer), path: src/pipelineiq/codegen/static_check.py, status: done}
+  - {id: C_BRONZE, type: component, name: codegen/bronze.py (run_bronze, load_approved_spec, reconcile), path: src/pipelineiq/codegen/bronze.py, status: done}
   - {id: C_SANDBOX, type: component, name: codegen/sandbox.py (subprocess runner), path: src/pipelineiq/codegen/sandbox.py, status: done}
   - {id: C_LANDED_FACTS, type: component, name: codegen/landed.py (landed facts and oracle Bronze from the deterministic readers), path: src/pipelineiq/codegen/landed.py, status: done}
   - {id: C_BRONZE_LOOP, type: component, name: codegen/bronze_loop.py (generate-test-heal per table), path: src/pipelineiq/codegen/bronze_loop.py, status: done}
   - {id: D_GENERATED, type: data_asset, name: data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json)}
+  - {id: D_BRONZE_RECON, type: data_asset, name: data/lake/bronze/run_id=*/reconciliation.json}
   - {id: D_BRONZE, type: data_asset, name: data/lake/bronze/run_id=*/T##.parquet}
   - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
   # --- agents
@@ -87,6 +89,7 @@ nodes:
   - {id: S_RUN_PLANNER, type: script, name: scripts/pipeline/run_planner.py}
   - {id: S_APPROVALS, type: script, name: scripts/pipeline/approvals.py (list show approve reject change finalize)}
   - {id: S_RUN_THROUGH_PLAN, type: script, name: scripts/pipeline/run_through_plan.py (landing, profile, Profiler, Planner for a new run)}
+  - {id: S_RUN_BRONZE, type: script, name: scripts/pipeline/run_bronze.py (approved spec -> Bronze, reconciliation)}
   - {id: S_SHOW_SPEC, type: script, name: scripts/pipeline/show_spec.py (compact spec view)}
   - {id: S_SEED_VAULT, type: script, name: scripts/vault/seed_llm_secret.sh}
   - {id: S_TEST_LLM, type: script, name: scripts/llm/test_llm.py}
@@ -112,7 +115,7 @@ nodes:
   - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
   - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: done, note: built and tested; first real run pending}
-  - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: in_progress, note: 5a infrastructure done}
+  - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: done, note: built and tested with a fake LLM; first real run pending}
   - {id: STEP_6, type: step, name: Step 6 silver ledger evaluator gold DAG UI, status: pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
@@ -221,6 +224,12 @@ edges:
   - {from: C_CODEGEN_REGISTRY, to: D_GENERATED, rel: stores}
   - {from: C_BRONZE_LOOP, to: D_BRONZE, rel: writes}
   - {from: C_BRONZE_LOOP, to: T_APPROVAL, rel: opens_gate2_on_three_failed_heals}
+  - {from: D_SPEC_JSON, to: C_BRONZE, rel: approved_version_required_by}
+  - {from: C_BRONZE, to: C_BRONZE_LOOP, rel: runs_per_table}
+  - {from: C_BRONZE, to: D_BRONZE_RECON, rel: writes}
+  - {from: C_BRONZE, to: L_BRONZE, rel: implements}
+  - {from: S_RUN_BRONZE, to: C_BRONZE, rel: runs}
+  - {from: L_BRONZE, to: L_SILVER, rel: feeds_only_when_reconciled}
   - {from: STEP_1, to: STEP_2, rel: next}
   - {from: STEP_2, to: STEP_3, rel: next}
   - {from: STEP_3, to: STEP_4, rel: next}

@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 99, edges: 111.
+Updated: 2026-12-11. Nodes: 102, edges: 117.
 
 ```mermaid
 flowchart LR
@@ -36,6 +36,7 @@ flowchart LR
     C_CONTRACT["codegen/contract.py  Bronze contract text"]
     C_CODEGEN_REGISTRY["codegen/registry.py  generated code store"]
     C_STATIC_CHECK["codegen/static_check.py  AST reviewer"]
+    C_BRONZE["codegen/bronze.py  run_bronze"]
     C_SANDBOX["codegen/sandbox.py  subprocess runner"]
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
@@ -53,6 +54,7 @@ flowchart LR
   end
   subgraph data_assets[Data assets]
     D_GENERATED["data/lake/generated/ fingerprint /v N /  code.py tests.py meta.json"]
+    D_BRONZE_RECON["data/lake/bronze/run_id=*/reconciliation.json"]
     D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
     D_SOURCES["4 source extracts  MDM csv"]
     D_REFERENCE["reference data  customer_master"]
@@ -170,6 +172,11 @@ flowchart LR
   C_CODEGEN_REGISTRY -->|stores| D_GENERATED
   C_BRONZE_LOOP -->|writes| D_BRONZE
   C_BRONZE_LOOP -->|opens_gate2_on_three_failed_| T_APPROVAL
+  D_SPEC_JSON -->|approved_version_required_by| C_BRONZE
+  C_BRONZE -->|runs_per_table| C_BRONZE_LOOP
+  C_BRONZE -->|writes| D_BRONZE_RECON
+  C_BRONZE -->|implements| L_BRONZE
+  L_BRONZE -->|feeds_only_when_reconciled| L_SILVER
   style L_SILVER stroke-dasharray: 5 5
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
@@ -199,7 +206,7 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | L_LANDING | Landing | done |  |
 | L_PROFILE | Profile | done |  |
-| L_BRONZE | Bronze | in_progress |  |
+| L_BRONZE | Bronze | done |  |
 | L_SILVER | Silver + Quarantine | pending |  |
 | L_LEDGER | Reconciliation ledger | pending |  |
 | L_GOLD | Gold | pending |  |
@@ -231,6 +238,7 @@ Dashed boxes are pending (not built yet).
 | C_CONTRACT | codegen/contract.py (Bronze contract text) | done | src/pipelineiq/codegen/contract.py |
 | C_CODEGEN_REGISTRY | codegen/registry.py (generated code store | done | src/pipelineiq/codegen/registry.py |
 | C_STATIC_CHECK | codegen/static_check.py (AST reviewer) | done | src/pipelineiq/codegen/static_check.py |
+| C_BRONZE | codegen/bronze.py (run_bronze | done | src/pipelineiq/codegen/bronze.py |
 | C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
@@ -263,6 +271,7 @@ Dashed boxes are pending (not built yet).
 | id | name | status | path / note |
 |---|---|---|---|
 | D_GENERATED | data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json) |  |  |
+| D_BRONZE_RECON | data/lake/bronze/run_id=*/reconciliation.json |  |  |
 | D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
 | D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
 | D_REFERENCE | reference data (customer_master |  |  |
@@ -296,6 +305,7 @@ Dashed boxes are pending (not built yet).
 | S_RUN_PLANNER | scripts/pipeline/run_planner.py |  |  |
 | S_APPROVALS | scripts/pipeline/approvals.py (list show approve reject change finalize) |  |  |
 | S_RUN_THROUGH_PLAN | scripts/pipeline/run_through_plan.py (landing |  |  |
+| S_RUN_BRONZE | scripts/pipeline/run_bronze.py (approved spec -> Bronze |  |  |
 | S_SHOW_SPEC | scripts/pipeline/show_spec.py (compact spec view) |  |  |
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |
@@ -333,5 +343,5 @@ Dashed boxes are pending (not built yet).
 | STEP_2 | Step 2 ops store landing profile masking | done |  |
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
 | STEP_4 | Step 4 planner spec confidence approvals | done | built and tested; first real run pending |
-| STEP_5 | Step 5 generate-test-heal loop | in_progress | 5a infrastructure done |
+| STEP_5 | Step 5 generate-test-heal loop | done | built and tested with a fake LLM; first real run pending |
 | STEP_6 | Step 6 silver ledger evaluator gold DAG UI | pending |  |
