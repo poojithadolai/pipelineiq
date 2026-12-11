@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from pipelineiq.agents.base import Agent, Tool, ToolRegistry, write_debug_transcript
+from pipelineiq.evidence import is_verbatim, quotes_in
 from pipelineiq.guarded_llm import AgentOutputError, GuardedLLM
 from pipelineiq.profile_inventory import Inventory
 from pipelineiq.profile_signals import detect_signals, signals_prompt
@@ -335,6 +336,10 @@ class ProfilerAgent(Agent[ProfilerOutput]):
                 problems.append(f"dismissed_signals: reason for {d.signal_id} must be at least "
                                 f"{MIN_DISMISSAL_REASON_CHARS} characters")
             accounted.add(d.signal_id)
+            for quote in quotes_in(d.reason):
+                if not is_verbatim(quote, context.get("domain_brief", "")):
+                    problems.append(f"dismissed_signals: quote in reason for {d.signal_id} is not verbatim in the "
+                                    f"domain brief: \"{quote[:80]}\"")
         unknown = sorted(accounted - known)
         if unknown:
             problems.append(f"unknown signal ids {unknown}; valid ids are {sorted(known)[0]}..{sorted(known)[-1]}")

@@ -195,3 +195,14 @@ aggregates:
       - {id: offpeak_in_utc, description: Off-peak windows are evaluated in UTC.}
       - {id: no_valid_tariff_no_charge, description: A customer without a valid tariff on the billing day gets no charge.}
       - {id: expected_intervals, description: One billing day holds 48 half-hour intervals per meter.}
+
+approval_policy:
+  evidence_tiers: {declared_in_data: HIGH, stated_in_domain_brief: MEDIUM, inferred: LOW}
+  min_coverage_high: 0.98
+  min_coverage_medium: 0.9
+  max_competing_high: 0
+  max_competing_medium: 2
+  undeclared_max_tier: MEDIUM
+  approval_tiers: [LOW]
+  # A human must confirm these when the data itself does not declare the choice.
+  always_require_when_not_declared: [timestamp_semantics, unit_handling]

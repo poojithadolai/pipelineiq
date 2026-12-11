@@ -79,3 +79,16 @@ def test_engine_code_names_no_domain(path: Path) -> None:
         pytest.skip("JSON reader still encodes the AMI payload shape (tracked for a later step)")
     hits = [w for w in DOMAIN_WORDS if re.search(rf"\b{w}", text)]
     assert not hits, f"{path.name} mentions domain words {hits}"
+
+
+def test_versioned_reference_table_is_a_relationship_target(make_telecom_profile) -> None:
+    plans = "plan_code,valid_from,rate\nPAYG,2024-01-01,0.10\nPAYG,2024-06-01,0.12\nCONTRACT,2024-01-01,0.08\nCONTRACT,2024-06-01,0.09\n"
+    usage_rows = [f"U{i:02d},{plan}" for i, plan in enumerate(["PAYG", "CONTRACT", "BUSINESS"] * 4)]
+    usage = "usage_id,plan\n" + "\n".join(usage_rows) + "\n"
+    profile = make_telecom_profile({"plans.csv": plans, "usage.csv": usage}).profile
+    rel = next(r for r in profile["relationships"]
+               if r["from"]["source_file"] == "usage.csv" and r["from"]["column"] == "plan")
+    assert rel["to"] == {"source_file": "plans.csv", "table": "data", "column": "plan_code"}
+    assert rel["a_distinct"] == 3 and rel["missing_in_b_count"] == 1 and rel["missing_examples"] == ["BUSINESS"]
+    # the fact table repeats its values too often to be a target, so the reverse direction is not reported
+    assert not any(r["to"]["source_file"] == "usage.csv" for r in profile["relationships"])

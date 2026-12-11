@@ -30,3 +30,8 @@ rules:
     ref_entity: subscriber
     ref_field: subscriber_id
     reason_code: UNKNOWN_SUBSCRIBER
+approval_policy:
+  min_coverage_high: 0.95
+  min_coverage_medium: 0.8
+  approval_tiers: [LOW]
+  always_require_when_not_declared: [timestamp_semantics]

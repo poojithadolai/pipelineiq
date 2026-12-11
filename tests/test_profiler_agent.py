@@ -214,3 +214,31 @@ def test_sensitive_data_on_identifier_column_is_rejected(setup) -> None:
     ok = final(profile, sensitive_on="call_id", role="personal_data")
     llm, fake, _ = build(ok)
     assert run_profiler_agent(llm, settings, "run_t").steps == 1
+
+
+BRIEF = "Calls are billed per second.\nA blank duration_sec means the call was\nnot answered, not missing data."
+
+
+def _run_with_brief(build, profile, reason: str):
+    from pipelineiq.agents.profiler_agent import ProfilerAgent
+
+    missing = next(s.id for s in detect_signals(profile) if s.issue_type == "missing_values")
+    out = final(profile)
+    for d in out["output"]["dismissed_signals"]:
+        if d["signal_id"] == missing:
+            d["reason"] = reason
+    llm, fake, _ = build(out, final(profile))
+    ProfilerAgent(llm).run({"profile": profile, "domain_brief": BRIEF})
+    return fake
+
+
+def test_missing_values_dismissed_with_verbatim_brief_quote_is_accepted(setup) -> None:
+    profile, build, _ = setup
+    fake = _run_with_brief(build, profile, 'Valid by design: "A blank duration_sec means the call was not answered".')
+    assert len(fake.calls) == 1
+
+
+def test_paraphrased_brief_quote_is_rejected(setup) -> None:
+    profile, build, _ = setup
+    fake = _run_with_brief(build, profile, 'Valid by design: "blank durations are unanswered calls".')
+    assert len(fake.calls) == 2 and "not verbatim in the domain brief" in fake.calls[1]["input"]

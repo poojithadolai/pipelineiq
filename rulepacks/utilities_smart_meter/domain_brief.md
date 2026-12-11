@@ -34,6 +34,8 @@ install and removal window, and the meter's customer must exist.
 - A billing day is the UTC calendar day of the interval start; off-peak is evaluated in UTC.
 - Energy above 25.0 kWh per half-hour, or negative, is quarantined. Voltage outside 180 to 280 V is quarantined.
 - A record without a measurement value is quarantined.
+- A blank end date or replacement reference (effective_to, RemovedAt, ReplacedByMeterID) means open-ended or not
+  applicable, not missing data.
 - Exact duplicates: keep the first copy, quarantine later copies. Conflicting duplicates (same meter and interval,
   different values): quarantine all copies.
 - Padding, float noise and the Wh/kWh declaration are fixed by cleaning, not quarantine. Wh values divide by 1000.

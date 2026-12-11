@@ -45,6 +45,9 @@ least 20 characters, for example that a value is expected by the domain brief, o
 a unit. Never drop a signal silently. Confirm a signal with a tool when the evidence is unclear before dismissing it; add findings for
 issues the signals miss. sensitive_data findings may only name a column to which you assigned the role
 personal_data or free_text; an identifier or reference column is never sensitive_data.
+When the domain brief explains a missing_values signal (blank values that are valid by design, such as an open-ended
+end date), dismiss it and quote the brief sentence in double quotes in the dismissal reason. Quotes are checked
+verbatim against the brief; never paraphrase inside quotes.
 
 Rules: a column-level finding sets column_id; a table-level finding sets table_id and leaves column_id null.
 Use only ids that exist in the inventory. Do not guess hidden values of masked or sensitive columns.

@@ -48,6 +48,29 @@ class Action(StrEnum):
     FLAG = "FLAG"
 
 
+class Tier(StrEnum):
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class EvidenceKind(StrEnum):
+    DECLARED_IN_DATA = "declared_in_data"
+    STATED_IN_DOMAIN_BRIEF = "stated_in_domain_brief"
+    INFERRED = "inferred"
+
+
+class DecisionKind(StrEnum):
+    FIELD_MAPPING = "field_mapping"
+    TIMESTAMP_SEMANTICS = "timestamp_semantics"
+    UNIT_HANDLING = "unit_handling"
+    DATE_FORMAT = "date_format"
+    SCHEMA_DRIFT_MAPPING = "schema_drift_mapping"
+    DUPLICATE_POLICY = "duplicate_policy"
+    RULE_BINDING = "rule_binding"
+    REFERENCE_BINDING = "reference_binding"
+
+
 _NUMERIC = {FieldType.INTEGER, FieldType.NUMBER}
 _TEMPORAL = {FieldType.DATE, FieldType.TIMESTAMP}
 
@@ -192,6 +215,53 @@ class AggregateDefinition(_Model):
     business_rules: list[BusinessRule] = Field(default_factory=list)
 
 
+class ApprovalPolicy(_Model):
+    """Deterministic confidence thresholds and when a human must approve a planning decision."""
+
+    evidence_tiers: dict[EvidenceKind, Tier] = Field(default_factory=lambda: {
+        EvidenceKind.DECLARED_IN_DATA: Tier.HIGH,
+        EvidenceKind.STATED_IN_DOMAIN_BRIEF: Tier.MEDIUM,
+        EvidenceKind.INFERRED: Tier.LOW,
+    })
+    min_coverage_high: float = Field(default=0.98, ge=0, le=1)
+    min_coverage_medium: float = Field(default=0.9, ge=0, le=1)
+    max_competing_high: int = Field(default=0, ge=0)
+    max_competing_medium: int = Field(default=2, ge=0)
+    undeclared_max_tier: Tier = Tier.MEDIUM
+    approval_tiers: list[Tier] = Field(default_factory=lambda: [Tier.LOW])
+    always_require_when_not_declared: list[DecisionKind] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> ApprovalPolicy:
+        if self.min_coverage_medium > self.min_coverage_high:
+            raise ValueError("min_coverage_medium must not exceed min_coverage_high")
+        if self.max_competing_medium < self.max_competing_high:
+            raise ValueError("max_competing_medium must not be below max_competing_high")
+        missing = [k.value for k in EvidenceKind if k not in self.evidence_tiers]
+        if missing:
+            raise ValueError(f"evidence_tiers missing {missing}")
+        return self
+
+
+def rule_fields(rule: Any) -> list[str]:
+    """Every logical ``entity.field`` a rule refers to, own entity first."""
+    own = [rule.field] if hasattr(rule, "field") else []
+    if rule.type == "duplicate":
+        own = list(rule.key)
+    elif rule.type == "validity_window":
+        own = [rule.field, rule.join_field]
+    elif rule.type == "monotonic_non_decreasing":
+        own = [rule.field, *rule.partition_by, rule.order_by]
+    refs: list[str] = []
+    if rule.type == "reference":
+        refs = [rule.ref_field]
+    elif rule.type == "validity_window":
+        refs = [rule.ref_join_field, rule.ref_start_field, rule.ref_end_field]
+    out = [f"{rule.entity}.{f}" for f in dict.fromkeys(own)]
+    out += [f"{rule.ref_entity}.{f}" for f in dict.fromkeys(refs)]
+    return out
+
+
 class RulePack(_Model):
     metadata: Metadata
     entities: dict[str, LogicalEntity] = Field(min_length=1)
@@ -199,7 +269,24 @@ class RulePack(_Model):
     reason_codes: list[ReasonCode] = Field(min_length=1)
     rules: list[Rule] = Field(default_factory=list)
     aggregates: list[AggregateDefinition] = Field(default_factory=list)
+    approval_policy: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
     domain_brief: str = ""
+    source_text: str = Field(default="", exclude=True)
+
+    @property
+    def interval_minutes(self) -> int | None:
+        """The pack's time grain: ``params.interval_minutes`` of the first convention declaring it."""
+        for convention in self.conventions:
+            value = convention.params.get("interval_minutes")
+            if isinstance(value, int) and value > 0:
+                return value
+        return None
+
+    def rule(self, rule_id: str) -> Any | None:
+        return next((r for r in self.rules if r.id == rule_id), None)
+
+    def reason_code(self, code: str) -> ReasonCode | None:
+        return next((rc for rc in self.reason_codes if rc.code == code), None)
 
     def field_type(self, entity: str, field: str) -> FieldType:
         return self.entities[entity].fields[field].type
@@ -285,6 +372,7 @@ def load_rule_pack(pack_dir: str | Path) -> RulePack:
         raise RulePackError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(raw, dict):
         raise RulePackError(f"{path}: expected a mapping at top level")
+    raw["source_text"] = path.read_text(encoding="utf-8")
     brief = pack_dir / DOMAIN_BRIEF_FILE
     if brief.is_file():
         raw["domain_brief"] = brief.read_text(encoding="utf-8")

@@ -50,6 +50,8 @@ KEY_TIMESTAMP_MIN_DISTINCT_RATIO = 0.05  # below this a timestamp column is batc
 CATEGORY_MAX_DISTINCT_RATIO = 0.5  # string columns up to this distinct ratio can group a key
 UNIQUE_MIN_DISTINCT_RATIO = 0.9  # near-unique columns are candidate keys
 RELATIONSHIP_MIN_OVERLAP = 0.5  # share of A's distinct values found in B
+RELATIONSHIP_MIN_COMMON = 2  # distinct values A and B must share (filters coincidental single-code overlaps)
+KEYED_MIN_DISTINCT_RATIO = 0.3  # B is a keyed table (few rows per key, e.g. versions), not a fact table
 MAX_EXAMPLES = 5
 JSON_MAX_DISTINCT = 10
 
@@ -331,40 +333,50 @@ def _profile_file(landed: LandedFile, gate: ProfilerGate, masked: Counter[str], 
 
 def _relationships(files: list[dict[str, Any]], value_sets: ValueSets, gate: ProfilerGate,
                    masked: Counter[str]) -> list[dict[str, Any]]:
-    """Column pairs across tables where A's values mostly appear in near-unique column B."""
+    """Column pairs across tables where most distinct values of A appear in keyed column B.
+
+    B may repeat its keys (versioned reference tables) but must have few rows per key. When both
+    directions qualify, the direction whose target has the higher distinct ratio is kept.
+    """
     stats = {
         (f["file_name"], t, c): (col, table["row_count"])
         for f in files
         for t, table in f["tables"].items()
         for c, col in table["columns"].items()
     }
-    found: list[dict[str, Any]] = []
+    ratio = {key: values.len() / max(stats[key][1], 1) for key, values in value_sets.items()}
+    candidates: dict[tuple[Any, Any], tuple[int, pl.Series]] = {}
     for b_key, b_values in value_sets.items():
-        b_col, b_rows = stats[b_key]
-        if b_values.len() / b_rows < UNIQUE_MIN_DISTINCT_RATIO:
+        if b_values.len() < 2 or ratio[b_key] < KEYED_MIN_DISTINCT_RATIO:
             continue
+        b_list = b_values.implode()
         for a_key, a_values in value_sets.items():
             if a_key[:2] == b_key[:2]:
                 continue
-            present = int(a_values.is_in(b_values.implode()).sum())
-            if present / a_values.len() < RELATIONSHIP_MIN_OVERLAP:
+            present = int(a_values.is_in(b_list).sum())
+            if present < RELATIONSHIP_MIN_COMMON or present / a_values.len() < RELATIONSHIP_MIN_OVERLAP:
                 continue
-            missing = a_values.filter(~a_values.is_in(b_values.implode())).sort()
-            sensitive = stats[a_key][0]["sensitive"] or b_col["sensitive"]
-            entry: dict[str, Any] = {
-                "from": {"source_file": a_key[0], "table": a_key[1], "column": a_key[2]},
-                "to": {"source_file": b_key[0], "table": b_key[1], "column": b_key[2]},
-                "a_distinct": a_values.len(),
-                "missing_in_b_count": missing.len(),
-            }
-            if not sensitive:
-                examples = []
-                for value in missing.head(MAX_EXAMPLES).to_list():
-                    result = gate.mask_value(value, a_key[2])
-                    masked.update(result.entity_counts)
-                    examples.append(result.text)
-                entry["missing_examples"] = examples
-            found.append(entry)
+            candidates[(a_key, b_key)] = (present, a_values.filter(~a_values.is_in(b_list)).sort())
+
+    found: list[dict[str, Any]] = []
+    for (a_key, b_key), (_, missing) in candidates.items():
+        if (b_key, a_key) in candidates and ratio[a_key] > ratio[b_key]:
+            continue
+        sensitive = stats[a_key][0]["sensitive"] or stats[b_key][0]["sensitive"]
+        entry: dict[str, Any] = {
+            "from": {"source_file": a_key[0], "table": a_key[1], "column": a_key[2]},
+            "to": {"source_file": b_key[0], "table": b_key[1], "column": b_key[2]},
+            "a_distinct": value_sets[a_key].len(),
+            "missing_in_b_count": missing.len(),
+        }
+        if not sensitive:
+            examples = []
+            for value in missing.head(MAX_EXAMPLES).to_list():
+                result = gate.mask_value(value, a_key[2])
+                masked.update(result.entity_counts)
+                examples.append(result.text)
+            entry["missing_examples"] = examples
+        found.append(entry)
     return found
 
 
