@@ -1,7 +1,7 @@
 """Rule pack format: domain-neutral models and loader for ``rulepacks/<pack>/rule_pack.yaml``.
 
-A pack declares logical entities and fields (with roles), conventions, reason codes, rules and
-aggregates. Rules refer to LOGICAL fields only; the Planner maps them to physical columns later.
+A pack declares logical entities and fields (with roles), conventions, reason codes, rules and the
+declarative Gold layer. Rules refer to LOGICAL fields only; the Planner maps them to physical columns later.
 The loader rejects unknown rule types, unknown reason codes and unknown entity or field references.
 """
 
@@ -237,32 +237,139 @@ Rule = Annotated[
 ]
 
 
-class Measure(_Model):
-    name: str
-    function: Literal["sum", "count", "count_distinct", "min", "max", "avg", "derived"]
-    field: str | None = None  # "entity.field"
+GAP_QUARANTINED = "QUARANTINED"
+GAP_EXPLAINED_BY_EVENT = "EXPLAINED_BY_EVENT"
+GAP_UNEXPLAINED = "UNEXPLAINED"
+GAP_REASON_CLASSES = (GAP_QUARANTINED, GAP_EXPLAINED_BY_EVENT, GAP_UNEXPLAINED)
+
+
+class GoldKind(StrEnum):
+    """What a Gold output computes; the semantics of each kind are platform text (codegen/gold_contract.py)."""
+
+    DAILY_MEASURE = "daily_measure"
+    DAILY_CHARGE = "daily_charge"
+    GAP_REPORT = "gap_report"
+
+
+class GoldCalendar(_Model):
+    timezone: str = Field(min_length=1)  # IANA name; the calendar day of a timestamp is taken in this zone
+    interval_minutes: int = Field(gt=0, le=1440)  # expected grid step
+
+    @model_validator(mode="after")
+    def _known_zone(self) -> GoldCalendar:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown timezone {self.timezone!r}") from exc
+        if 1440 % self.interval_minutes:
+            raise ValueError("interval_minutes must divide a day")
+        return self
+
+
+class GoldMeasure(_Model):
+    """The silver entity whose rows are aggregated: one row = one value of ``key`` at ``timestamp``."""
+
+    entity: str
+    key: str
+    timestamp: str
+    value: str
+
+
+class GoldPopulation(_Model):
+    """Who is expected on the grid, and when: one window [start, end) per row; null start or end is open."""
+
+    entity: str
+    key: str
+    start: str | None = None
+    end: str | None = None
+
+
+class GoldLookup(_Model):
+    """One step of a reference chain: rows of ``entity`` whose ``match`` fields equal the fields found so far."""
+
+    entity: str
+    match: dict[str, str] = Field(min_length=1)  # lookup entity field -> field available so far
+    start: str | None = None  # validity window of the row at the slot time: start inclusive, end exclusive
+    end: str | None = None
+
+
+class GoldWindowRate(_Model):
+    """A rate that replaces the base rate when the slot's local time of day lies in [start, end) (may wrap midnight)."""
+
+    rate: str
+    start: str
+    end: str
+
+
+class GoldPricing(_Model):
+    lookups: list[GoldLookup] = Field(min_length=1)
+    rate: str  # price per unit of the measure
+    window_rate: GoldWindowRate | None = None
+    daily_fixed: str | None = None  # fixed amount per calendar day, spread evenly over that day's grid slots
+    label: str  # field naming what priced a slot (shown per output row with its amount)
+
+
+class GoldEvents(_Model):
+    """Events that open and close windows explaining missing slots of a key."""
+
+    entity: str
+    key: str
+    timestamp: str
+    type: str
+    opens: list[str] = Field(min_length=1)
+    closes: list[str] = Field(default_factory=list)
+
+
+class GoldGapReasons(_Model):
+    precedence: list[str]
+    events: GoldEvents | None = None
+
+    @model_validator(mode="after")
+    def _vocabulary(self) -> GoldGapReasons:
+        if sorted(self.precedence) != sorted(GAP_REASON_CLASSES) or self.precedence[-1] != GAP_UNEXPLAINED:
+            raise ValueError(f"gap_reasons.precedence must order {list(GAP_REASON_CLASSES)} with {GAP_UNEXPLAINED} last")
+        return self
+
+
+# Output column roles per kind, with their default names; a pack may rename a role in ``outputs[].columns``.
+GOLD_COLUMN_ROLES: dict[GoldKind, dict[str, str]] = {
+    GoldKind.DAILY_MEASURE: {"value": "value"},
+    GoldKind.DAILY_CHARGE: {"energy": "energy_charge", "fixed": "fixed_charge", "total": "total_charge",
+                            "labels": "labels", "label_amounts": "label_amounts"},
+    GoldKind.GAP_REPORT: {},
+}
+
+
+class GoldOutput(_Model):
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    kind: GoldKind
     description: str = ""
+    columns: dict[str, str] = Field(default_factory=dict)  # output role -> column name
+
+    @model_validator(mode="after")
+    def _roles(self) -> GoldOutput:
+        unknown = sorted(set(self.columns) - set(GOLD_COLUMN_ROLES[self.kind]))
+        if unknown:
+            raise ValueError(f"unknown column roles {unknown} for kind {self.kind.value}; "
+                             f"known: {sorted(GOLD_COLUMN_ROLES[self.kind])}")
+        return self
+
+    def column(self, role: str) -> str:
+        return self.columns.get(role, GOLD_COLUMN_ROLES[self.kind][role])
 
 
-class TimeBucket(_Model):
-    field: str  # "entity.field"
-    unit: Literal["hour", "day", "week", "month"]
+class GoldDefinition(_Model):
+    """Declarative Gold layer: daily aggregates over SILVER rows only (quarantined records never count)."""
 
-
-class BusinessRule(_Model):
-    id: str
-    description: str
-
-
-class AggregateDefinition(_Model):
-    id: str
-    description: str = ""
-    source_entity: str
-    group_by: list[str] = Field(default_factory=list)  # "entity.field"
-    time_bucket: TimeBucket | None = None
-    measures: list[Measure] = Field(min_length=1)
-    parameters: dict[str, Any] = Field(default_factory=dict)
-    business_rules: list[BusinessRule] = Field(default_factory=list)
+    calendar: GoldCalendar
+    period: Literal["observed_days"] = "observed_days"
+    measure: GoldMeasure
+    population: GoldPopulation
+    pricing: GoldPricing | None = None
+    gap_reasons: GoldGapReasons | None = None
+    outputs: list[GoldOutput] = Field(min_length=1)
 
 
 class ApprovalPolicy(_Model):
@@ -321,7 +428,7 @@ class RulePack(_Model):
     conventions: list[Convention] = Field(default_factory=list)
     reason_codes: list[ReasonCode] = Field(min_length=1)
     rules: list[Rule] = Field(default_factory=list)
-    aggregates: list[AggregateDefinition] = Field(default_factory=list)
+    gold: GoldDefinition | None = None
     approval_policy: ApprovalPolicy = Field(default_factory=ApprovalPolicy)
     # Quarantine reason codes, highest precedence first. A record failing several rules gets the first code listed that
     # fired as its primary reason. Codes not listed follow in definition order.
@@ -338,6 +445,9 @@ class RulePack(_Model):
             if isinstance(value, int) and value > 0:
                 return value
         return None
+
+    def _gold_problems(self, check: Any) -> list[str]:
+        return _gold_problems_impl(self, check)
 
     def precedence(self) -> list[str]:
         """Every QUARANTINE reason code, highest precedence first."""
@@ -380,10 +490,6 @@ class RulePack(_Model):
                 return None
             return self.field_type(entity, field)
 
-        def check_ref(ref: str, where: str) -> None:
-            entity, _, field = ref.partition(".")
-            check(entity, field or None, where)
-
         for rule in self.rules:
             where = f"rule {rule.id}"
             if rule.reason_code not in codes:
@@ -418,16 +524,69 @@ class RulePack(_Model):
                 if rule.type == "valid_timestamp" and kind is not None and kind not in _TEMPORAL:
                     errors.append(f"{where}: valid_timestamp field must be date or timestamp")
 
-        for agg in self.aggregates:
-            where = f"aggregate {agg.id}"
-            check(agg.source_entity, None, where)
-            refs = list(agg.group_by) + [m.field for m in agg.measures if m.field]
-            refs += [agg.time_bucket.field] if agg.time_bucket else []
-            for ref in refs:
-                check_ref(ref, where)
+        if self.gold is not None:
+            errors += self._gold_problems(check)
         if errors:
             raise ValueError("; ".join(errors))
         return self
+
+
+def _gold_problems_impl(pack: RulePack, check: Any) -> list[str]:
+    gold = pack.gold
+    assert gold is not None
+    errors: list[str] = []
+    m, p = gold.measure, gold.population
+    where = "gold.measure"
+    check(m.entity, m.key, where)
+    if check(m.entity, m.timestamp, where) not in (None, FieldType.TIMESTAMP):
+        errors.append(f"{where}: timestamp must be a timestamp field")
+    if check(m.entity, m.value, where) not in (None, *_NUMERIC):
+        errors.append(f"{where}: value must be numeric")
+    where = "gold.population"
+    check(p.entity, p.key, where)
+    for f in (p.start, p.end):
+        if f is not None and check(p.entity, f, where) not in (None, *_TEMPORAL):
+            errors.append(f"{where}: {f} must be a date or timestamp")
+    kinds = [o.kind for o in gold.outputs]
+    names = [o.name for o in gold.outputs]
+    if len(set(names)) != len(names):
+        errors.append("gold.outputs: duplicate output names")
+    if GoldKind.DAILY_CHARGE in kinds and gold.pricing is None:
+        errors.append("gold: a daily_charge output needs a pricing section")
+    if GoldKind.GAP_REPORT in kinds and gold.gap_reasons is None:
+        errors.append("gold: a gap_report output needs a gap_reasons section")
+    if gold.pricing is not None:
+        available = {f: m.entity for f in (pack.entities[m.entity].fields if m.entity in pack.entities else {})}
+        for i, step in enumerate(gold.pricing.lookups):
+            where = f"gold.pricing.lookups[{i}]"
+            for theirs, ours in step.match.items():
+                check(step.entity, theirs, where)
+                if ours not in available:
+                    errors.append(f"{where}: {ours!r} is not a field of the measure or of an earlier lookup")
+            for f in (step.start, step.end):
+                if f is not None and check(step.entity, f, where) not in (None, *_TEMPORAL):
+                    errors.append(f"{where}: {f} must be a date or timestamp")
+            if step.entity in pack.entities:
+                available |= {f: step.entity for f in pack.entities[step.entity].fields}
+        pricing = gold.pricing
+        numeric = [pricing.rate] + ([pricing.window_rate.rate] if pricing.window_rate else []) + \
+            ([pricing.daily_fixed] if pricing.daily_fixed else [])
+        for f in numeric + [pricing.label] + ([pricing.window_rate.start, pricing.window_rate.end]
+                                               if pricing.window_rate else []):
+            if f not in available:
+                errors.append(f"gold.pricing: {f!r} is not a field of a lookup entity")
+            elif f in numeric and pack.field_type(available[f], f) not in _NUMERIC:
+                errors.append(f"gold.pricing: {f} must be numeric")
+    events = gold.gap_reasons.events if gold.gap_reasons else None
+    if events is not None:
+        where = "gold.gap_reasons.events"
+        check(events.entity, events.key, where)
+        check(events.entity, events.type, where)
+        if check(events.entity, events.timestamp, where) not in (None, *_TEMPORAL):
+            errors.append(f"{where}: timestamp must be a date or timestamp")
+        if set(events.opens) & set(events.closes):
+            errors.append(f"{where}: an event type cannot both open and close a window")
+    return errors
 
 
 def load_rule_pack(pack_dir: str | Path) -> RulePack:

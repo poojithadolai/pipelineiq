@@ -72,6 +72,7 @@ nodes:
   - {id: P_NO_OVERFITTING, type: principle, name: Evaluator findings are fixed only at a general level (pack rule definition, contract, planner/profiler, test instructions, masking); never record ids, values or dataset-only rules}
   - {id: DEC_VALID_TIMESTAMP, type: decision, name: Rule type valid_timestamp (null or later than the record's load_ts) for every BAD_TIMESTAMP rule}
   - {id: DEC_SCHEMA_FLAG_BRONZE_UNION, type: decision, name: SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns}
+  - {id: DEC_GOLD_DECLARATIVE, type: decision, name: Gold is declared in the rule pack (calendar, period, measure, population, pricing chain, gap reasons, outputs by kind); src holds only the kind semantics}
   - {id: DEC_MASK_PACK_VOCABULARY, type: decision, name: NER hits made only of the pack's entity/field-name words are not personal data}
   # --- agents
   - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
@@ -302,3 +303,5 @@ edges:
   - {from: DEC_VALID_TIMESTAMP, to: CFG_PACK_UTIL, rel: shapes}
   - {from: DEC_SCHEMA_FLAG_BRONZE_UNION, to: C_SILVER_CONTRACT, rel: shapes}
   - {from: DEC_MASK_PACK_VOCABULARY, to: C_MASKING, rel: shapes}
+  - {from: DEC_GOLD_DECLARATIVE, to: CFG_PACK_UTIL, rel: shapes}
+  - {from: DEC_GOLD_DECLARATIVE, to: C_RULEPACK, rel: validated_by}

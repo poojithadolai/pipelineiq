@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-13. Nodes: 127, edges: 159.
+Updated: 2026-12-13. Nodes: 128, edges: 161.
 
 ```mermaid
 flowchart LR
@@ -387,6 +387,7 @@ Dashed boxes are pending (not built yet).
 | DEC_SAME_FAILURE_RETEST | Same failing assertion after two heals -> regenerate the tests once (blind) before the gate; passing entities withdraw stale SILVER gates |  |  |
 | DEC_VALID_TIMESTAMP | Rule type valid_timestamp (null or later than the record's load_ts) for every BAD_TIMESTAMP rule |  |  |
 | DEC_SCHEMA_FLAG_BRONZE_UNION | SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns |  |  |
+| DEC_GOLD_DECLARATIVE | Gold is declared in the rule pack (calendar |  |  |
 | DEC_MASK_PACK_VOCABULARY | NER hits made only of the pack's entity/field-name words are not personal data |  |  |
 | DEC_MASK_CODE | Masking is deterministic code |  |  |
 | DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |

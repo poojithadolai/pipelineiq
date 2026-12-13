@@ -195,24 +195,42 @@ rules:
     order_by: read_date
     reason_code: REGISTER_DECREASE
 
-aggregates:
-  - id: daily_usage
-    description: Daily consumption and estimated charge per customer.
-    source_entity: meter_reading
-    group_by: [meter_registry.customer_id]
-    time_bucket: {field: meter_reading.interval_start, unit: day}
-    measures:
-      - {name: total_kwh, function: sum, field: meter_reading.energy_kwh}
-      - {name: intervals_present, function: count_distinct, field: meter_reading.interval_start}
-      - {name: intervals_expected, function: derived, description: Expected intervals per day per meter.}
-      - {name: completeness_pct, function: derived, description: "Present over expected intervals, in percent."}
-      - {name: estimated_charge_gbp, function: derived, description: Usage times rate plus standing charge.}
-    parameters: {expected_intervals_per_day: 48, offpeak_timezone: UTC}
-    business_rules:
-      - {id: tariff_version_in_force, description: Use the tariff version in force on the billing day.}
-      - {id: offpeak_in_utc, description: Off-peak windows are evaluated in UTC.}
-      - {id: no_valid_tariff_no_charge, description: A customer without a valid tariff on the billing day gets no charge.}
-      - {id: expected_intervals, description: One billing day holds 48 half-hour intervals per meter.}
+# Gold: daily aggregates over SILVER rows only (a quarantined record never counts). Declarative: the semantics of each
+# kind are platform text; the generated code reads these names from its plan. Nothing is ever estimated or interpolated.
+gold:
+  # Day boundary = the billing_day convention: the UTC calendar day of the interval start. Grid = 48 half-hours.
+  calendar: {timezone: UTC, interval_minutes: 30}
+  # Reporting period: whole calendar days from the first to the last silver reading.
+  period: observed_days
+  measure: {entity: meter_reading, key: meter_id, timestamp: interval_start, value: energy_kwh}
+  # A meter is expected on the grid inside its install window [installed_at, removed_at).
+  population: {entity: meter_registry, key: meter_id, start: installed_at, end: removed_at}
+  pricing:
+    # meter -> its customer -> the customer's tariff assignment in force -> the tariff version in force (validity
+    # windows start inclusive, end exclusive, null end open; a date window starts at local midnight of that date).
+    lookups:
+      - {entity: meter_registry, match: {meter_id: meter_id}}
+      - {entity: customer_tariff, match: {customer_id: customer_id}, start: effective_from, end: effective_to}
+      - {entity: tariff, match: {tariff_code: tariff_code}, start: effective_from, end: effective_to}
+    rate: peak_rate_gbp_per_kwh
+    # Off-peak window evaluated in the calendar timezone (UTC); a blank window means no off-peak rate.
+    window_rate: {rate: offpeak_rate_gbp_per_kwh, start: offpeak_start, end: offpeak_end}
+    # The standing charge is per day; it is spread over the day's expected slots so a meter replaced mid-day carries
+    # its share only (the meters of one customer add up to one day).
+    daily_fixed: standing_charge_gbp_per_day
+    label: tariff_code
+  gap_reasons:
+    precedence: [QUARANTINED, EXPLAINED_BY_EVENT, UNEXPLAINED]
+    # An outage explains the slots between OUTAGE_START and the next POWER_RESTORE of the same meter. Replacement and
+    # tamper events explain nothing (a replacement is covered by the install windows).
+    events: {entity: meter_event, key: meter_id, timestamp: event_timestamp, type: event_type, opens: [OUTAGE_START], closes: [POWER_RESTORE]}
+  outputs:
+    - {name: daily_consumption, kind: daily_measure, description: "kWh per meter and billing day, with completeness.", columns: {value: total_kwh}}
+    - name: daily_charge
+      kind: daily_charge
+      description: "Energy and standing charge per meter and billing day, by tariff."
+      columns: {energy: energy_charge_gbp, fixed: standing_charge_gbp, total: charge_gbp, labels: tariff_codes, label_amounts: charge_by_tariff_gbp}
+    - {name: gap_report, kind: gap_report, description: "Every expected half-hour without a silver reading, with one reason."}
 
 approval_policy:
   evidence_tiers: {declared_in_data: HIGH, stated_in_domain_brief: MEDIUM, inferred: LOW}

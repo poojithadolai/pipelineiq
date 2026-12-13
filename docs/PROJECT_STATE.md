@@ -19,7 +19,8 @@
 | 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Built (5a infrastructure, 5b Bronze orchestration + reconciliation); 264 passed, 1 skipped with a fake LLM. First real run pending (user runs `run_bronze.py`) | |
 | 6 | Silver + quarantine (generate-test-heal per entity), plus backlog fixes | Built (6a policy and flag semantics, 6b Silver infrastructure, 6c Silver loop and reconciliation, 6d date handling and loop hardening); 345 passed, 1 skipped with a fake LLM. Real runs: customer, meter_event, manual_read passed; meter_registry and tariff failed 3 heals (root cause fixed in 6d); re-run pending | |
 | 7 | Evaluator vs answer key (record level) + diagnosis of the remaining differences | Built; general fixes in pack, contract, masking; 3 entities to regenerate (user runs `run_silver.py`) | `run_20261211T103216Z`: label accuracy 0.999897 (2 of 19,451), values 100%, timestamps 100%, 0 PII leaks |
-| 8 | Ledger, Gold, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
+| 8 | Gold: daily consumption, daily charge, gap report (declared in the pack, generate-test-heal, evaluator extension) | In progress: 8a definitions done | |
+| 9 | Ledger, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
 ## Architecture in one paragraph
 Landing copies source files untouched with sha256 and registers them. A deterministic profiler writes `profile.json` (statistics, observations, masked samples, cross-table relationships). The Profiler agent (tool loop over the profile, answers by ids) assigns a role to every column and reports findings, accounting for every deterministic signal. The Planner (Step 4, built) turns profile + findings + rule pack into a pipeline spec; low-confidence decisions need human approval. Code agents (Step 5) generate Bronze/Silver/Gold code, tests are generated separately, a sandbox reviewer runs them, a self-healing agent patches failures (max 3 tries). Generated code then runs deterministically on full data; the ledger must balance; the evaluator scores the output against the answer key, which no agent sees.
@@ -107,6 +108,23 @@ Landing copies source files untouched with sha256 and registers them. A determin
 
 ## How to run Step 7
 - `python scripts/pipeline/run_evaluation.py <run_id>` writes `data/lake/eval/run_id=<id>/evaluation.json` and `evaluation.md` (no LLM, no database).
+
+## Step 8a: Gold definitions (rule pack `gold:` section)
+- Declarative, validated by `rulepack.py` (`GoldDefinition`): `calendar` (timezone = day boundary, interval_minutes = grid
+  step), `period: observed_days` (whole calendar days from the first to the last silver measure timestamp), `measure`
+  (entity, key, timestamp, value), `population` (who is expected on the grid and when: [start, end), null = open),
+  `pricing` (lookup chain with validity windows, base `rate`, optional time-of-day `window_rate`, optional `daily_fixed`
+  amount spread over the day's slots, `label`), `gap_reasons` (precedence of QUARANTINED / EXPLAINED_BY_EVENT /
+  UNEXPLAINED, UNEXPLAINED last; `events` opens/closes types), `outputs` (name, kind daily_measure | daily_charge |
+  gap_report, column renames per role). It replaces the old `aggregates` section (unused by code; it said per customer).
+- Utilities pack: UTC day (the existing billing_day convention), 30-minute grid, meter_registry install window as the
+  population, meter -> customer -> customer_tariff (in force) -> tariff version (in force), peak rate with the off-peak
+  window in UTC, standing charge per day spread over the expected slots, outage windows OUTAGE_START -> next
+  POWER_RESTORE explain gaps. Telecom fixture: a different definition (Asia/Kolkata day, hourly grid, one daily_measure).
+- Assumptions (to confirm): the standing charge is part of the daily charge (the pack's earlier aggregate said "usage
+  times rate plus standing charge"), apportioned per expected slot; METER_REPLACED and TAMPER explain no gap; a slot is
+  explained when it overlaps [outage start, next restore) and an outage with no restore lasts to the period end;
+  charges are not rounded (float64; rounding is presentation).
 
 ## How to run Step 6 (WSL, from `~/pipelineiq`)
 1. `sudo service postgresql start`; Terminal 1: Vault dev server as in the runbook; Terminal 2: `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh`.

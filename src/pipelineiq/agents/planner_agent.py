@@ -37,7 +37,7 @@ from pipelineiq.spec import (
     resolve_spec,
 )
 
-PACK_SECTIONS = ("entities", "conventions", "reason_codes", "rules", "aggregates", "approval_policy")
+PACK_SECTIONS = ("entities", "conventions", "reason_codes", "rules", "gold", "approval_policy")
 _ID_COLUMN, _ID_TABLE, _ID_SIGNAL = (re.compile(p) for p in (r"^C\d{3,}$", r"^T\d{2,}$", r"^S\d{3,}$"))
 GOAL_HEADINGS = ("Domain", "Logical", "Pack", "Optional", "Column", "Profiler", "Signals", "Relationships", "Goal")
 _QUOTE_CHARS = "\"“”"
@@ -76,6 +76,8 @@ class PlannerTools(ProfileTools):
         if name not in PACK_SECTIONS:
             raise ValueError(f"unknown section {name!r}; use one of {list(PACK_SECTIONS)}")
         value = getattr(self.pack, name)
+        if value is None:
+            return None
         if isinstance(value, str):
             return self._cap(value)
         dump = (lambda v: v.model_dump(mode="json"))

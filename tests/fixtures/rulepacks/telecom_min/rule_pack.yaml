@@ -35,3 +35,11 @@ approval_policy:
   min_coverage_medium: 0.8
   approval_tiers: [LOW]
   always_require_when_not_declared: [timestamp_semantics]
+# A different Gold definition (neutrality proof): hourly grid, India Standard Time day boundary, no pricing, no gaps.
+gold:
+  calendar: {timezone: Asia/Kolkata, interval_minutes: 60}
+  measure: {entity: call_record, key: subscriber_id, timestamp: call_start, value: duration_sec}
+  population: {entity: subscriber, key: subscriber_id}
+  outputs:
+    - {name: daily_talk_time, kind: daily_measure, columns: {value: total_duration_sec}}
+
