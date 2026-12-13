@@ -54,7 +54,8 @@ def test_plan_resolves_the_fields_of_each_source_and_carries_no_data(telecom) ->
     (source,) = plan["sources"]
     by_field = {f["field"]: f for f in source["fields"]}
     assert by_field["duration_sec"]["trim"] is True and by_field["duration_sec"]["read_from"] == ["duration_sec"]
-    assert by_field["call_start"]["parse"] == {"formats": ["%Y-%m-%d %H:%M:%S"], "default_format": "%Y-%m-%d %H:%M:%S"}
+    assert by_field["call_start"]["parse"] == {"formats": ["%Y-%m-%d %H:%M:%S"], "default_format": "%Y-%m-%d %H:%M:%S",
+                                                "strptime": [["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"]]}
     assert source["input_columns"][-1] == "_seq" and "exported_at" in source["input_columns"]
     assert plan["precedence"] == ["MISSING_DURATION", "NEGATIVE_DURATION", "UNKNOWN_SUBSCRIBER"]  # definition order
     assert plan["output"]["silver"][-1] == ["flags", "list<string>"]
@@ -320,3 +321,50 @@ def test_mutated_bundle_drops_exactly_one_record(pair, tmp_path) -> None:
     pq.write_table(silver.slice(0, 0), bundle / "silver.parquet")
     pq.write_table(quarantine.slice(0, 0), bundle / "quarantine.parquet")
     assert mutated_bundle(bundle, tmp_path) is None
+
+
+def test_chrono_formats_get_deterministic_python_equivalents() -> None:
+    from pipelineiq.codegen.silver_plan import strptime_formats
+
+    assert strptime_formats("%Y-%m-%d %H:%M:%S%.f") == ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"]
+    assert strptime_formats("%Y-%m-%dT%H:%M:%S%.f%:z") == ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"]
+    assert strptime_formats("%d-%b-%Y %H:%M") == ["%d-%b-%Y %H:%M"] and strptime_formats("%Y-%m-%d") == ["%Y-%m-%d"]
+    import datetime as dt
+    for text in ("2009-10-26 00:00:00", "2009-10-26 00:00:00.5"):  # the registry values that once all became null
+        assert any(_parses(text, f) for f in strptime_formats("%Y-%m-%d %H:%M:%S%.f"))
+    assert dt.datetime.strptime("2013-04-01T00:30:00+00:00", strptime_formats("%Y-%m-%dT%H:%M:%S%.f%:z")[0]).utcoffset() \
+        == dt.timedelta(0)
+
+
+def _parses(text: str, fmt: str) -> bool:
+    import datetime as dt
+
+    try:
+        dt.datetime.strptime(text, fmt)
+        return True
+    except ValueError:
+        return False
+
+
+def test_plan_carries_python_formats_without_changing_the_fingerprint() -> None:
+    spec, profile = utilities_spec()
+    plans = build_silver_plans(spec, load_rule_pack(UTILITIES), profile)
+    parse = {f["field"]: f for f in plans["manual_read"]["sources"][0]["fields"]}["read_date"]["parse"]
+    assert parse["strptime"] == [["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S%.f"],
+                                 ["%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S%.f"], ["%d-%b-%Y %H:%M", "%d-%b-%Y %H:%M"]]
+    stripped = copy.deepcopy(plans["manual_read"])
+    for f in stripped["sources"][0]["fields"]:
+        if f.get("parse"):
+            del f["parse"]["strptime"]
+    assert plan_fingerprint(stripped) == plan_fingerprint(plans["manual_read"])  # derived, so stored code stays reusable
+
+
+def test_contract_and_test_instructions_agree_that_a_null_date_never_quarantines_by_itself() -> None:
+    from pipelineiq.agents.agent_spec import load_agent_spec
+    from pipelineiq.codegen.silver_contract import SILVER_CONTRACT
+
+    assert "Neither sends the record to quarantine by itself" in SILVER_CONTRACT
+    assert "never translate `parse.formats` yourself" in SILVER_CONTRACT.replace("\n   ", " ")
+    tester = load_agent_spec("silver_test_generator").instructions
+    assert "never\n   assert that it is absent from silver" in tester or "never assert that it is absent" in tester
+    assert "not in silver" not in tester

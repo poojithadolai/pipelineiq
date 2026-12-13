@@ -55,6 +55,8 @@ nodes:
   - {id: D_SILVER_RECON, type: data_asset, name: data/lake/silver/run_id=*/reconciliation.json}
   - {id: S_RUN_SILVER, type: script, name: scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine, reconciliation)}
   - {id: DEC_SILVER_PER_ENTITY, type: decision, name: One generated Silver transform per entity; references use validated Silver of the referenced entity; platform masks PII before the transform; one primary reason by pack precedence}
+  - {id: DEC_PLATFORM_STRPTIME, type: decision, name: The platform derives Python strptime formats from the chrono spec formats; generated code never translates formats; a null or unparseable date never quarantines by itself}
+  - {id: DEC_SAME_FAILURE_RETEST, type: decision, name: Same failing assertion after two heals -> regenerate the tests once (blind) before the gate; passing entities withdraw stale SILVER gates}
   - {id: C_RESCORE, type: component, name: rescore.py (rescore saved spec decisions without the LLM), path: src/pipelineiq/rescore.py, status: done}
   - {id: C_SANDBOX, type: component, name: codegen/sandbox.py (subprocess runner), path: src/pipelineiq/codegen/sandbox.py, status: done}
   - {id: C_LANDED_FACTS, type: component, name: codegen/landed.py (landed facts and oracle Bronze from the deterministic readers), path: src/pipelineiq/codegen/landed.py, status: done}
@@ -130,7 +132,7 @@ nodes:
   - {id: STEP_3, type: step, name: Step 3-3d agents guarded LLM profiler, status: done}
   - {id: STEP_4, type: step, name: Step 4 planner spec confidence approvals, status: done, note: built and tested; first real run pending}
   - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: done, note: built and tested with a fake LLM; first real run pending}
-  - {id: STEP_6, type: step, name: Step 6 policy and flag semantics, Silver generate-test-heal, quarantine, status: done, note: built and tested with a fake LLM; first real run pending}
+  - {id: STEP_6, type: step, name: Step 6 policy and flag semantics, Silver generate-test-heal, quarantine, status: done, note: 6d fixed date handling after real runs; full real Silver run pending}
   - {id: STEP_7, type: step, name: Step 7 ledger evaluator gold DAG UI, status: pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
@@ -276,3 +278,6 @@ edges:
   - {from: C_SILVER, to: L_SILVER, rel: implements}
   - {from: S_RUN_SILVER, to: C_SILVER, rel: runs}
   - {from: DEC_SILVER_PER_ENTITY, to: C_SILVER_LOOP, rel: shapes}
+  - {from: DEC_PLATFORM_STRPTIME, to: C_SILVER_PLAN, rel: shapes}
+  - {from: DEC_PLATFORM_STRPTIME, to: C_SILVER_CONTRACT, rel: shapes}
+  - {from: DEC_SAME_FAILURE_RETEST, to: C_SILVER_LOOP, rel: shapes}

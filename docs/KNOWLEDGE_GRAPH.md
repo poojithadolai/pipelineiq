@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 117, edges: 143.
+Updated: 2026-12-11. Nodes: 119, edges: 146.
 
 ```mermaid
 flowchart LR
@@ -372,6 +372,8 @@ Dashed boxes are pending (not built yet).
 | id | name | status | path / note |
 |---|---|---|---|
 | DEC_SILVER_PER_ENTITY | One generated Silver transform per entity; references use validated Silver of the referenced entity; platform masks PII before the transform; one primary reason by pack precedence |  |  |
+| DEC_PLATFORM_STRPTIME | The platform derives Python strptime formats from the chrono spec formats; generated code never translates formats; a null or unparseable date never quarantines by itself |  |  |
+| DEC_SAME_FAILURE_RETEST | Same failing assertion after two heals -> regenerate the tests once (blind) before the gate; passing entities withdraw stale SILVER gates |  |  |
 | DEC_MASK_CODE | Masking is deterministic code |  |  |
 | DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |
 | DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |
@@ -391,5 +393,5 @@ Dashed boxes are pending (not built yet).
 | STEP_3 | Step 3-3d agents guarded LLM profiler | done |  |
 | STEP_4 | Step 4 planner spec confidence approvals | done | built and tested; first real run pending |
 | STEP_5 | Step 5 generate-test-heal loop | done | built and tested with a fake LLM; first real run pending |
-| STEP_6 | Step 6 policy and flag semantics | done | built and tested with a fake LLM; first real run pending |
+| STEP_6 | Step 6 policy and flag semantics | done | 6d fixed date handling after real runs; full real Silver run pending |
 | STEP_7 | Step 7 ledger evaluator gold DAG UI | pending |  |

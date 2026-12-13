@@ -81,11 +81,15 @@ Return {{"silver": pyarrow.Table, "quarantine": pyarrow.Table}}.
 3. unit conversion: when `unit_convert` is set and the record's unit column (trimmed, compared case-insensitively)
    equals `from_unit`, the value becomes raw_value * factor (exactly that product). Any other unit value (target unit,
    blank or unknown) leaves the value unconverted.
-4. timestamp parse and shift: a date/timestamp text is parsed with the `formats` of the field in order (first that
-   matches wins); formats are chrono-style strptime patterns as used by polars (`%.f` fractional seconds, `%:z`
-   offset). Without formats use ISO-8601. A timestamp is stored in UTC: a text with an offset is converted, a text
-   without one is taken as UTC. `shift_minutes` is added to the parsed timestamp. Text that does not parse becomes
-   null. A `date` field is stored as a date32 (no shift).
+4. timestamp parse and shift: parse the trimmed text with Python `datetime.strptime`, trying the pairs
+   `[python_format, plan_format]` of the field's `parse.strptime` in order (first that matches wins; truncate a
+   fraction longer than 6 digits to 6 first). Use these Python formats as given: never translate `parse.formats`
+   yourself (they are polars/chrono patterns, kept for reference; `plan_format` says which one matched, which the
+   default-format flag needs). Without formats use ISO-8601 (`datetime.fromisoformat`). A timestamp is stored in UTC:
+   a text with an offset is converted, a text without one is taken as UTC. `shift_minutes` is added to the parsed
+   timestamp. A `date` field takes the date part (no shift) and is stored as a date32. A null or blank text gives a
+   null value; text that does not parse also gives a null value. Neither sends the record to quarantine by itself:
+   only a rule that fires does (for example not_null).
 5. rules: evaluate every rule of the plan on the canonical values (semantics below). A record that fires no rule goes
    to silver, otherwise to quarantine.
 

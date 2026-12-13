@@ -9,6 +9,7 @@ seems wrong is a human decision.
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping
@@ -118,10 +119,57 @@ def tests_miss_a_dropped_record(tests: str, bundle: Path, work: Path) -> str:
     return f"The tests could not run on the mutated output:\n{result.diagnosis(1500)}"
 
 
+_FAILED_TEST = re.compile(r"^FAILED \S+?::(\w+)(?: - (.*))?$", re.MULTILINE)
+_TEST_LOCATION = re.compile(r"^(test_silver\.py:\d+): in (\w+)\n(.*)$", re.MULTILINE)
+
+
+def failure_signature(diagnosis: str) -> str | None:
+    """Failing tests plus the location and source line of the first failing assertion; None if no test failed.
+
+    Stable across code versions: it names the test and the assertion, not the values the code produced.
+    """
+    if not diagnosis.startswith("Tests failed"):
+        return None
+    tests = sorted({m.group(1) for m in _FAILED_TEST.finditer(diagnosis)})
+    location = _TEST_LOCATION.search(diagnosis)
+    if not tests:
+        return None
+    where = f"{location.group(1)} {location.group(3).strip()}" if location else ""
+    return f"{', '.join(tests)} | {where}"
+
+
+def summary_line(diagnosis: str, limit: int = 160) -> str:
+    """One line naming what failed: the failing test and its message, a gate problem or a static violation."""
+    lines = diagnosis.splitlines()
+    if diagnosis.startswith("Tests failed"):
+        found = _FAILED_TEST.search(diagnosis)
+        if found:
+            message = f": {found.group(2)}" if found.group(2) else ""
+            return f"failing test {found.group(1)}{message}"[:limit]
+    detail = next((ln.strip(" -") for ln in lines[1:] if ln.strip()), "")
+    return f"{lines[0].rstrip(':') if lines else ''}: {detail}"[:limit] if detail else (lines[0] if lines else "")[:limit]
+
+
+def close_stale_gate(ctx: SilverContext, entity: str) -> None:
+    """The entity passed: a pending SILVER_<entity> request from an earlier attempt of this run no longer applies.
+
+    It is withdrawn (removed while still pending, like a decision that no longer needs a human) and the closure,
+    with the request id and summary, is recorded in agent_action_log.
+    """
+    decision_id = f"SILVER_{entity}"
+    stale = [r for r in ctx.ops.list_approval_requests(ctx.dsn, run_id=ctx.run_id, status="pending")
+             if r["decision_id"] == decision_id]
+    for request in stale:
+        if ctx.ops.withdraw_pending_approval(ctx.dsn, ctx.run_id, decision_id):
+            ctx.log("stale_gate_closed", {"entity": entity, "approval_id": request["id"],
+                                          "summary": request["summary"][:300]}, "ok")
+
+
 def _fail(ctx: SilverContext, res: EntityResult, reason: str, diagnosis: str) -> EntityResult:
     res.status, res.diagnosis = "failed", diagnosis
     res.approval_id = ctx.ops.create_approval_request(
-        ctx.dsn, ctx.run_id, f"SILVER_{res.entity}", f"silver_generation_failed: {res.entity} ({reason})",
+        ctx.dsn, ctx.run_id, f"SILVER_{res.entity}",
+        f"silver_generation_failed: {res.entity} ({reason}; {summary_line(diagnosis)})",
         [diagnosis[-1500:]],
         {"kind": "silver_generation_failed", "entity": res.entity, "heal_attempts": res.attempts,
          "version": res.version},
@@ -153,6 +201,8 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
         fresh = version is None  # newly generated code and tests (a registry hit was already checked once)
         reused = not fresh
         regenerations = 0
+        signatures: list[str | None] = []  # failure signature after each heal
+        retested = False  # tests regenerated once because two heals hit the same failure
         diagnosis = ""
         try:
             if version is not None:
@@ -176,6 +226,23 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
                                                else None, table_id=entity, kind="silver",
                                                contract=SILVER_CONTRACT_VERSION)
                     diagnosis = evaluate(code, tests, bundle, plan, inputs)
+                    signatures.append(failure_signature(diagnosis))
+                    if not retested and signatures[-1] and signatures[-2:] == [signatures[-1]] * 2:
+                        # different code, same failing assertion twice: suspect the test, not the code
+                        retested = True
+                        ctx.log("same_failure_twice", {"entity": entity, "attempt": res.attempts,
+                                                       "signature": signatures[-1][:500]}, "regenerate_tests")
+                        feedback = ("The same test failed with the same assertion against two different versions of "
+                                    "the transform. Re-check that test against the contract and the plan (it may "
+                                    f"expect something the contract does not say). Failure:\n{diagnosis[:2000]}")
+                        tests = _agent_run(ctx, SilverTestGeneratorAgent, {**llm_context, "feedback": feedback},
+                                           tally).tests
+                        version = ctx.registry.add(fp, code, tests, attempt=res.attempts, parent=version.number,
+                                                   table_id=entity, kind="silver", contract=SILVER_CONTRACT_VERSION)
+                        fresh = True  # new tests: the mutation check applies to them
+                        diagnosis = evaluate(code, tests, bundle, plan, inputs)
+                        ctx.log("tests_regenerated", {"entity": entity, "attempt": res.attempts,
+                                                      "passed": not diagnosis}, "ok" if not diagnosis else "retry")
                 weak = "" if diagnosis or not fresh else tests_miss_a_dropped_record(tests, bundle, work)
                 if not weak:
                     break
@@ -205,7 +272,8 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
         res.silver_path, res.quarantine_path = final["silver"], final["quarantine"]
         res.silver_rows = pq.read_metadata(final["silver"]).num_rows
         res.quarantine_rows = pq.read_metadata(final["quarantine"]).num_rows
-        res.status = "reused" if reused and res.attempts == 0 else "passed"
+        res.status = "reused" if reused and res.attempts == 0 and not retested else "passed"
+        close_stale_gate(ctx, entity)
         ctx.log("silver_written", {"entity": entity, "silver_rows": res.silver_rows,
                                    "quarantine_rows": res.quarantine_rows, "version": res.version,
                                    "attempts": res.attempts, "llm_calls": res.llm_calls}, "ok")

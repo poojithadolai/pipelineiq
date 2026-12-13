@@ -39,9 +39,12 @@ meaningless, for example no unit conversion in the plan):
 6. Conversions: for fields with `unit_convert`, find the silver row's raw record in `inputs` by `record_ref`: when the
    raw unit (trimmed, case-insensitive) equals `from_unit` the value equals raw * factor and the record carries the
    conversion flag, otherwise the value equals the cast raw value and it does not carry the flag.
-7. Timestamps: for every timestamp field of the plan, the silver value equals the raw text parsed with the plan's
-   formats, converted to UTC, plus `shift_minutes` (0 when null); a record whose text does not parse is not in silver.
-   The sources with a shift are checked separately from the ones without.
+7. Timestamps: for every timestamp or date field of the plan, parse the raw text with the field's
+   `parse.strptime` Python formats (never translate `parse.formats` yourself), convert to UTC, add `shift_minutes`
+   (0 when null; dates take the date part, no shift) and compare with the silver value. A null or blank raw text, and
+   a text that does not parse, must give a null silver value: such a record is in silver unless a rule fires (never
+   assert that it is absent from silver just because its date is null or unparseable). The sources with a shift are
+   checked separately from the ones without.
 8. Flags: `flags` is a sorted list of distinct FLAG codes of the plan; apply each condition of
    `plan["sources"][i]["flags"]` literally (SOURCE_NAME_MAPPED: the value was read from an alternate column; the
    conversion flag only where a conversion was applied; the date flag only for text parsed with a non-default format;

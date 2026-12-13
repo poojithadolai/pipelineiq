@@ -12,7 +12,7 @@ from test_bronze_loop import CREDS, code_reply, reply_tests
 from pipelineiq.agents.agent_spec import load_agent_spec
 from pipelineiq.agents.silver_agents import SilverCodeGeneratorAgent, SilverHealerAgent, SilverTestGeneratorAgent
 from pipelineiq.codegen.registry import Registry
-from pipelineiq.codegen.silver_loop import MAX_HEAL, SilverContext, run_entity
+from pipelineiq.codegen.silver_loop import MAX_HEAL, SilverContext, failure_signature, run_entity, summary_line
 from pipelineiq.codegen.silver_plan import build_silver_plans, plan_fingerprint
 from pipelineiq.codegen.silver_prepare import prepare_inputs
 from pipelineiq.guarded_llm import GuardedLLM
@@ -141,11 +141,72 @@ def test_three_failed_heals_open_an_approval_request_and_stop(env) -> None:
 
 
 def test_the_healer_never_changes_the_tests_even_when_they_are_wrong(env) -> None:
-    ctx, fake, res = run_calls(env, code_reply(samples.GOOD_CODE), reply_tests(samples.WRONG_TESTS),
-                               code_reply(samples.GOOD_CODE), code_reply(samples.GOOD_CODE), code_reply(samples.GOOD_CODE))
-    assert res.status == "failed" and res.attempts == 3 and "Tests failed" in env.ops.approvals[res.approval_id]["evidence"][0]
+    wrong, good = reply_tests(samples.WRONG_TESTS), code_reply(samples.GOOD_CODE)
+    # heal 1 and heal 2 hit the same assertion -> tests regenerated once (still wrong) -> heal 3 -> gate
+    ctx, fake, res = run_calls(env, good, wrong, good, good, wrong, good)
+    assert res.status == "failed" and res.attempts == 3 and res.llm_calls == 6
+    request = env.ops.approvals[res.approval_id]
+    assert "Tests failed" in request["evidence"][0]
     tests = {v.tests for v in ctx.registry.versions(plan_fingerprint(env.plans["call_record"]))}
-    assert tests == {samples.WRONG_TESTS}  # a test that seems wrong is a human gate, never an edit
+    assert tests == {samples.WRONG_TESTS}  # only the Test Generator ever writes tests; the Healer never does
+
+
+def test_same_failure_after_two_heals_regenerates_the_tests_once_blind_to_code(env) -> None:
+    good = code_reply(samples.GOOD_CODE)
+    ctx, fake, res = run_calls(env, good, reply_tests(samples.WRONG_TESTS), good, good, reply_tests(samples.GOOD_TESTS))
+    assert res.status == "passed" and res.attempts == 2 and res.llm_calls == 5
+    regen = fake.calls[4]["input"]
+    assert "same test failed with the same assertion" in regen and "test_wrong" in regen
+    assert "pa.Table.from_pylist" not in regen  # the Test Generator still never sees the code
+    actions = [(a, d, o) for agent, a, d, o in env.ops.actions if agent == "silver_loop"]
+    same = next(d for a, d, _ in actions if a == "same_failure_twice")
+    assert same["attempt"] == 2 and "test_wrong" in same["signature"] and "test_silver.py:" in same["signature"]
+    assert ("tests_regenerated", True) in [(a, d.get("passed")) for a, d, _ in actions]
+    assert ctx.registry.approved(plan_fingerprint(env.plans["call_record"])).tests == samples.GOOD_TESTS
+
+
+def test_different_failures_do_not_trigger_test_regeneration(env) -> None:
+    ctx, fake, res = run_calls(env, code_reply(samples.DROPS_A_RECORD), reply_tests(samples.GOOD_TESTS),
+                               code_reply(samples.WRONG_PRECEDENCE), code_reply(samples.GOOD_CODE))
+    assert res.status == "passed" and res.attempts == 2 and res.llm_calls == 4
+    assert "same_failure_twice" not in [a for _, a, _, _ in env.ops.actions]
+
+
+def test_failure_signature_names_test_and_assertion_not_values() -> None:
+    first = ("Tests failed:\n__ test_dates __\ntest_silver.py:368: in test_dates\n    assert out == expected\n"
+             "E   assert None == 1\nFAILED test_silver.py::test_dates - assert None == 1\n")
+    second = first.replace("None == 1", "2 == 1")
+    assert failure_signature(first) == failure_signature(second) == "test_dates | test_silver.py:368 assert out == expected"
+    assert failure_signature("Platform gate failures:\n- x") is None
+    assert summary_line(first) == "failing test test_dates: assert None == 1"
+    assert summary_line("Platform gate failures:\n- 2 rows break X") == "Platform gate failures: 2 rows break X"
+
+
+def test_the_gate_summary_names_the_failing_test(env) -> None:
+    good = code_reply(samples.GOOD_CODE)
+    wrong = reply_tests(samples.WRONG_TESTS)
+    ctx, fake, res = run_calls(env, good, wrong, good, good, wrong, good)
+    summary = env.ops.approvals[res.approval_id]["summary"]
+    assert summary.startswith("silver_generation_failed: call_record (still failing after 3 heal attempts; "
+                              "failing test test_wrong")
+    bad = code_reply(samples.DROPS_A_RECORD)
+    ctx, fake, res = run_calls(env, bad, reply_tests(samples.GOOD_TESTS), bad, bad, bad)
+    assert "Platform gate failures: 1 input records are in neither" in env.ops.approvals[res.approval_id]["summary"]
+
+
+def test_a_passing_entity_closes_its_stale_pending_gate(env) -> None:
+    stale = env.ops.create_approval_request("dsn", "run_t", "SILVER_call_record", "silver_generation_failed: old",
+                                            [], {}, [])
+    other = env.ops.create_approval_request("dsn", "run_t", "SILVER_subscriber", "still open", [], {}, [])
+    ctx, fake, res = run_calls(env, code_reply(samples.GOOD_CODE), reply_tests(samples.GOOD_TESTS))
+    assert res.status == "passed" and stale not in env.ops.approvals and other in env.ops.approvals
+    closed = [d for _, a, d, _ in env.ops.actions if a == "stale_gate_closed"]
+    assert closed == [{"entity": "call_record", "approval_id": stale, "summary": "silver_generation_failed: old"}]
+    # also on a registry reuse (the case of entities that passed in a later run)
+    again = env.ops.create_approval_request("dsn", "run_t", "SILVER_call_record", "older", [], {}, [])
+    ctx2, _ = env.build()
+    assert run_entity(ctx2, env.plans["call_record"], env.inputs["call_record"], {"subscriber": env.known}).status == "reused"
+    assert again not in env.ops.approvals
 
 
 def test_weak_tests_are_rejected_and_regenerated_once(env) -> None:

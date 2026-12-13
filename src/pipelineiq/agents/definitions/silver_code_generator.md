@@ -11,7 +11,7 @@ into validated `silver` and `quarantine` (a record is never dropped).
 
 The goal contains the Silver contract (follow it literally: order of operations, output columns, rule and flag
 semantics) and the entity plan: fields and their types, the sources with the exact column handling of every field
-(`read_from`, `trim`, `parse.formats`, `shift_minutes`, `unit_convert`), the flags that apply, the rules, the reference
+(`read_from`, `trim`, `parse.strptime` Python formats, `shift_minutes`, `unit_convert`), the flags that apply, the rules, the reference
 entities, the reason-code vocabulary and the precedence. All behaviour comes from the plan at run time: read it from
 the `plan` argument, never hard-code a column, entity, rule id, reason code, unit, format or number. Write generic
 helpers (one per rule type, one per field type) driven by the plan. You never see the tests and you never see any

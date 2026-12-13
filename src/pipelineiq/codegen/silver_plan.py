@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -62,6 +63,27 @@ def _schema_listing(schema: pa.Schema) -> list[list[str]]:
 
 def _merge_formats(existing: list[str], more: list[str]) -> list[str]:
     return [*existing, *(f for f in more if f not in existing)]
+
+
+_CHRONO_FRACTION = re.compile(r"%\.[369]?f")
+
+
+def strptime_formats(fmt: str) -> list[str]:
+    """Python ``datetime.strptime`` equivalents of one chrono/polars format, in the order to try them.
+
+    The profiler and the spec use the polars (chrono) dialect: ``%.f`` is an OPTIONAL "." plus fraction, ``%:z`` an
+    offset with a colon. Python has neither, so the generated code must not translate formats itself (a wrong
+    translation made every value of a column null). ``%.f`` gives two formats: without and with ``.%f``.
+    """
+    text = fmt.replace("%:z", "%z")
+    if not _CHRONO_FRACTION.search(text):
+        return [text]
+    return list(dict.fromkeys([_CHRONO_FRACTION.sub("", text), _CHRONO_FRACTION.sub(".%f", text)]))
+
+
+def _parse_entry(formats: list[str], default: str | None) -> dict[str, Any]:
+    return {"formats": formats, "default_format": default,
+            "strptime": [[py, fmt] for fmt in formats for py in strptime_formats(fmt)]}
 
 
 def _default_format(profile: Mapping[str, Any], source_file: str, table: str, columns: list[str],
@@ -130,8 +152,8 @@ def _source_plan(source: Mapping[str, Any], pack: RulePack, entity: str, profile
                         "from_unit": units[0], "to_unit": units[1], "reason_code": t.get("reason_code")}
         parse = None
         if definition.type in (FieldType.TIMESTAMP, FieldType.DATE):
-            parse = {"formats": formats, "default_format": _default_format(
-                profile, source["source_file"], source["table"], read_from, formats)}
+            parse = _parse_entry(formats, _default_format(
+                profile, source["source_file"], source["table"], read_from, formats))
         fields.append({
             "field": name, "role": definition.role.value, "type": definition.type.value, "read_from": read_from,
             "trim": any(t["op"] == TransformOp.TRIM.value for t in own), "parse": parse, "shift_minutes": shift,
@@ -247,6 +269,9 @@ def plan_fingerprint(plan: Mapping[str, Any]) -> str:
     for s in body["sources"]:
         s.pop("source_file", None)
         s.pop("table", None)
+        for f in s["fields"]:
+            if f.get("parse"):
+                f["parse"].pop("strptime", None)  # derived from formats by code: same meaning, keeps stored code reusable
     text = json.dumps({"contract": SILVER_CONTRACT_VERSION, "plan": body}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
