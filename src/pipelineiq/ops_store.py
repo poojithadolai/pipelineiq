@@ -194,3 +194,19 @@ def withdraw_pending_approval(dsn: str, run_id: str, decision_id: str) -> bool:
         cur.execute("DELETE FROM approval_request WHERE run_id = %s AND decision_id = %s AND status = 'pending'",
                     (run_id, decision_id))
         return cur.rowcount > 0
+
+
+def list_agent_actions(dsn: str, run_id: str) -> list[dict[str, Any]]:
+    """Every logged agent action of a run, oldest first (read by the run report)."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, agent, action, detail, outcome, created_at FROM agent_action_log "
+                    "WHERE run_id = %s ORDER BY id", (run_id,))
+        return _approval_rows(cur)
+
+
+def list_source_files(dsn: str, run_id: str) -> list[dict[str, Any]]:
+    """The landed files of a run with checksum status."""
+    with connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT file_name, role, sha256, size_bytes, checksum_ok FROM source_file_registry "
+                    "WHERE run_id = %s ORDER BY role DESC, file_name", (run_id,))
+        return _approval_rows(cur)

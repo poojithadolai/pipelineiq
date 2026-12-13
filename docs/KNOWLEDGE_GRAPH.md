@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-13. Nodes: 140, edges: 182.
+Updated: 2026-12-13. Nodes: 148, edges: 202.
 
 ```mermaid
 flowchart LR
@@ -48,6 +48,9 @@ flowchart LR
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
     C_EVALUATOR["evaluation/evaluator.py  record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval"]
+    C_ORCHESTRATION["orchestration.py  run_script"]
+    C_REPORT["report.py  collect and render_html build one self-contained run report with masked free text"]
+    SENSOR_APPROVAL_GATE["ApprovalGateSensor  reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly"]
     C_GOLD_CONTRACT["codegen/gold_contract.py  Gold contract - calendar"]
     C_GOLD_PLAN["codegen/gold_plan.py  per-output plan from the pack gold section"]
     C_GOLD_PREPARE["codegen/gold_prepare.py  places quarantined measure records on the grid with the Silver plan"]
@@ -76,6 +79,7 @@ flowchart LR
     D_BRONZE_RECON["data/lake/bronze/run_id=*/reconciliation.json"]
     D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
     D_EVALUATION["data/lake/eval/run_id=*/evaluation.json + evaluation.md  for people only"]
+    D_REPORT["data/lake/report/run_id=*/report.html  offline"]
     D_GOLD["data/lake/gold/run_id=*/ output .parquet  daily_consumption"]
     D_GOLD_RECON["data/lake/gold/run_id=*/reconciliation.json  silver vs gold totals per key"]
     D_SOURCES["4 source extracts  MDM csv"]
@@ -101,7 +105,7 @@ flowchart LR
     X_VAULT["HashiCorp Vault dev server  in-memory"]
     X_FOUNDRY["Azure AI Foundry"]
     X_POSTGRES["PostgreSQL 16 db pipelineiq_ops"]
-    X_AIRFLOW["Airflow 3.3.2  installed"]
+    X_AIRFLOW["Airflow 3.3.2  LocalExecutor; stopped by default; DAGs in dags/ via AIRFLOW__CORE__DAGS_FOLDER from scripts/env.sh"]
     X_PRESIDIO["Presidio + spaCy en_core_web_sm"]
   end
   subgraph configs[Configuration]
@@ -247,6 +251,13 @@ flowchart LR
   C_GOLD -->|writes| D_GOLD
   C_GOLD -->|writes| D_GOLD_RECON
   L_SILVER -->|feeds_only_when_reconciled| L_GOLD
+  SENSOR_APPROVAL_GATE -->|reads_pending| T_APPROVAL
+  C_REPORT -->|writes| D_REPORT
+  C_REPORT -->|reads_llm_usage_and_code_ver| T_AGENT_ACTIONS
+  C_REPORT -->|reads_human_decisions| T_APPROVAL
+  C_REPORT -->|reads| D_GOLD_RECON
+  C_REPORT -->|reads_masked_examples| D_QUARANTINE
+  C_REPORT -->|masks_free_text_with| C_MASKING
   style L_LEDGER stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
@@ -319,6 +330,9 @@ Dashed boxes are pending (not built yet).
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
 | C_EVALUATOR | evaluation/evaluator.py (record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval | done | src/pipelineiq/evaluation/evaluator.py |
+| C_ORCHESTRATION | orchestration.py (run_script | done | src/pipelineiq/orchestration.py |
+| C_REPORT | report.py (collect and render_html build one self-contained run report with masked free text) | done | src/pipelineiq/report.py |
+| SENSOR_APPROVAL_GATE | ApprovalGateSensor (reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly) | done | dags/pipelineiq_dag.py |
 | C_GOLD_CONTRACT | codegen/gold_contract.py (Gold contract - calendar | done | src/pipelineiq/codegen/gold_contract.py |
 | C_GOLD_PLAN | codegen/gold_plan.py (per-output plan from the pack gold section) | done | src/pipelineiq/codegen/gold_plan.py |
 | C_GOLD_PREPARE | codegen/gold_prepare.py (places quarantined measure records on the grid with the Silver plan) | done | src/pipelineiq/codegen/gold_prepare.py |
@@ -363,6 +377,7 @@ Dashed boxes are pending (not built yet).
 | D_BRONZE_RECON | data/lake/bronze/run_id=*/reconciliation.json |  |  |
 | D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
 | D_EVALUATION | data/lake/eval/run_id=*/evaluation.json + evaluation.md (for people only) |  |  |
+| D_REPORT | data/lake/report/run_id=*/report.html (offline |  |  |
 | D_GOLD | data/lake/gold/run_id=*/<output>.parquet (daily_consumption |  |  |
 | D_GOLD_RECON | data/lake/gold/run_id=*/reconciliation.json (silver vs gold totals per key |  |  |
 | D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
@@ -393,6 +408,9 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | S_RUN_SILVER | scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine |  |  |
 | S_RUN_EVALUATION | run_evaluation.py <run_id> | done | scripts/pipeline/run_evaluation.py |
+| DAG_PIPELINEIQ | dags/pipelineiq_dag.py (landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom | done |  |
+| DAG_DEV_EVALUATION | dags/pipelineiq_dev_evaluation_dag.py (DEV ONLY | done |  |
+| S_BUILD_RUN_REPORT | scripts/pipeline/build_run_report.py (lake + ops DB + reconciliation files -> report.html | done |  |
 | S_RUN_GOLD | scripts/pipeline/run_gold.py (approved spec + green Bronze + green Silver -> Gold |  |  |
 | S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
 | S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
@@ -414,7 +432,7 @@ Dashed boxes are pending (not built yet).
 | X_VAULT | HashiCorp Vault dev server (in-memory |  |  |
 | X_FOUNDRY | Azure AI Foundry |  |  |
 | X_POSTGRES | PostgreSQL 16 db pipelineiq_ops |  |  |
-| X_AIRFLOW | Airflow 3.3.2 (installed |  |  |
+| X_AIRFLOW | Airflow 3.3.2 (LocalExecutor; stopped by default; DAGs in dags/ via AIRFLOW__CORE__DAGS_FOLDER from scripts/env.sh) |  |  |
 | X_PRESIDIO | Presidio + spaCy en_core_web_sm |  |  |
 
 ## Decisions
@@ -450,3 +468,4 @@ Dashed boxes are pending (not built yet).
 | STEP_5 | Step 5 generate-test-heal loop | done | built and tested with a fake LLM; first real run pending |
 | STEP_6 | Step 6 policy and flag semantics | done | 6d fixed date handling after real runs; full real Silver run pending |
 | STEP_7 | Step 7 ledger evaluator gold DAG UI | pending |  |
+| STEP_9 | Step 9 Airflow DAG | done | built and tested; first real DAG run pending |

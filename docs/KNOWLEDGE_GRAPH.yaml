@@ -74,6 +74,13 @@ nodes:
   - {id: DEC_SCHEMA_FLAG_BRONZE_UNION, type: decision, name: SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns}
   - {id: DEC_GOLD_DECLARATIVE, type: decision, name: Gold is declared in the rule pack (calendar, period, measure, population, pricing chain, gap reasons, outputs by kind); src holds only the kind semantics}
   - {id: DEC_MASK_PACK_VOCABULARY, type: decision, name: NER hits made only of the pack's entity/field-name words are not personal data}
+  - {id: C_ORCHESTRATION, type: component, name: orchestration.py (run_script, approval_gate_status, gate_instructions; no pipeline logic), path: src/pipelineiq/orchestration.py, status: done}
+  - {id: C_REPORT, type: component, name: report.py (collect and render_html build one self-contained run report with masked free text), path: src/pipelineiq/report.py, status: done}
+  - {id: DAG_PIPELINEIQ, type: script, name: dags/pipelineiq_dag.py (landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom, optional run_id param resumes), status: done}
+  - {id: SENSOR_APPROVAL_GATE, type: component, name: ApprovalGateSensor (reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly), path: dags/pipelineiq_dag.py, status: done}
+  - {id: DAG_DEV_EVALUATION, type: script, name: dags/pipelineiq_dev_evaluation_dag.py (DEV ONLY, paused by default, separate from production; runs run_evaluation.py), status: done}
+  - {id: S_BUILD_RUN_REPORT, type: script, name: scripts/pipeline/build_run_report.py (lake + ops DB + reconciliation files -> report.html, no LLM), status: done}
+  - {id: D_REPORT, type: data_asset, name: data/lake/report/run_id=*/report.html (offline, phone-readable)}
   # --- agents
   - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
   - {id: A_PLANNER, type: agent, name: Planner agent, path: src/pipelineiq/agents/planner_agent.py, definition: src/pipelineiq/agents/definitions/planner.md, status: done, note: not yet run against the real LLM}
@@ -135,7 +142,7 @@ nodes:
   - {id: X_VAULT, type: external, name: HashiCorp Vault dev server (in-memory, KV v2 secret/llm)}
   - {id: X_FOUNDRY, type: external, name: Azure AI Foundry, model gpt-6-luna (OpenAI v1 Responses API)}
   - {id: X_POSTGRES, type: external, name: PostgreSQL 16 db pipelineiq_ops}
-  - {id: X_AIRFLOW, type: external, name: Airflow 3.3.2 (installed, no DAG yet)}
+  - {id: X_AIRFLOW, type: external, name: Airflow 3.3.2 (LocalExecutor; stopped by default; DAGs in dags/ via AIRFLOW__CORE__DAGS_FOLDER from scripts/env.sh)}
   - {id: X_PRESIDIO, type: external, name: Presidio + spaCy en_core_web_sm}
   # --- decisions
   - {id: DEC_MASK_CODE, type: decision, name: Masking is deterministic code, not an agent}
@@ -155,6 +162,7 @@ nodes:
   - {id: STEP_5, type: step, name: Step 5 generate-test-heal loop, status: done, note: built and tested with a fake LLM; first real run pending}
   - {id: STEP_6, type: step, name: Step 6 policy and flag semantics, Silver generate-test-heal, quarantine, status: done, note: 6d fixed date handling after real runs; full real Silver run pending}
   - {id: STEP_7, type: step, name: Step 7 ledger evaluator gold DAG UI, status: pending}
+  - {id: STEP_9, type: step, name: Step 9 Airflow DAG, approval-gate sensor and run report, status: done, note: built and tested; first real DAG run pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
   - {from: D_REFERENCE, to: C_LANDING, rel: input_of}
@@ -338,3 +346,23 @@ edges:
   - {from: S_RUN_GOLD, to: C_GOLD, rel: runs}
   - {from: L_SILVER, to: L_GOLD, rel: feeds_only_when_reconciled}
   - {from: DEC_SHARED_STAGE_LOOP, to: C_SILVER_LOOP, rel: shapes}
+  - {from: DAG_PIPELINEIQ, to: C_ORCHESTRATION, rel: runs_stages_through}
+  - {from: DAG_PIPELINEIQ, to: SENSOR_APPROVAL_GATE, rel: contains}
+  - {from: SENSOR_APPROVAL_GATE, to: T_APPROVAL, rel: reads_pending}
+  - {from: SENSOR_APPROVAL_GATE, to: S_APPROVALS, rel: tells_human_to_run}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_PROFILER, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_PLANNER, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_BRONZE, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_SILVER, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_GOLD, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: S_BUILD_RUN_REPORT, rel: calls}
+  - {from: DAG_PIPELINEIQ, to: X_AIRFLOW, rel: runs_on}
+  - {from: DAG_PIPELINEIQ, to: X_VAULT, rel: stage_scripts_read_llm_secret_via_VAULT_env}
+  - {from: DAG_DEV_EVALUATION, to: S_RUN_EVALUATION, rel: calls_dev_only}
+  - {from: S_BUILD_RUN_REPORT, to: C_REPORT, rel: runs}
+  - {from: C_REPORT, to: D_REPORT, rel: writes}
+  - {from: C_REPORT, to: T_AGENT_ACTIONS, rel: reads_llm_usage_and_code_versions}
+  - {from: C_REPORT, to: T_APPROVAL, rel: reads_human_decisions}
+  - {from: C_REPORT, to: D_GOLD_RECON, rel: reads}
+  - {from: C_REPORT, to: D_QUARANTINE, rel: reads_masked_examples}
+  - {from: C_REPORT, to: C_MASKING, rel: masks_free_text_with}
