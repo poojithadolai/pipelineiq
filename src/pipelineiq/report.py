@@ -16,12 +16,15 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
+from pipelineiq.codegen.registry import Registry
+from pipelineiq.confidence import POINT_IN_TIME_NOTE
 from pipelineiq.settings import Settings
 
 Mask = Callable[[str], str]
 EXAMPLES_PER_REASON = 2
 LLM_ACTIONS = ("llm_call", "agent_step")
 STAGES = ("profiler_agent", "planner", "bronze", "silver", "gold", "other")
+POINT_IN_TIME_LABEL = "not applicable (point-in-time field)"
 LOOP_AGENTS = {"bronze_loop": "bronze", "silver_loop": "silver", "gold_loop": "gold"}
 
 
@@ -46,25 +49,90 @@ def _layer(settings: Settings, layer: str, run_id: str) -> Path:
     return settings.storage_root / layer / f"run_id={run_id}"
 
 
+def _tokens(a: Mapping[str, Any]) -> int:
+    return int((a["detail"] or {}).get("tokens") or 0)
+
+
 def llm_usage(actions: list[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
-    """Calls and tokens per stage, from the logged llm_call / agent_step actions."""
+    """Calls and tokens per stage over ALL attempts (failed, rejected and healed ones included): every logged call
+    that spent tokens."""
     usage: dict[str, dict[str, int]] = {s: {"calls": 0, "tokens": 0} for s in STAGES}
     for a in actions:
-        if a["action"] in LLM_ACTIONS and a["outcome"] != "error":
+        if a["action"] in LLM_ACTIONS and _tokens(a) > 0:
             stage = stage_of_agent(a["agent"])
             usage[stage]["calls"] += 1
-            usage[stage]["tokens"] += int((a["detail"] or {}).get("tokens") or 0)
+            usage[stage]["tokens"] += _tokens(a)
     return {s: u for s, u in usage.items() if u["calls"]}
+
+
+def _unit(detail: Mapping[str, Any]) -> str:
+    return str(detail.get("table_id") or detail.get("entity"))
+
+
+def _terminal(action: str) -> bool:
+    return action.endswith(("_written", "_generation_failed")) or action in ("registry_reuse", "reconciliation")
+
+
+def generation_windows(actions: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The generating invocation of every written version: the LLM calls of its stage since the previous unit finished
+    (units run one after another), for written actions that made calls."""
+    windows: list[dict[str, Any]] = []
+    last_fp: dict[tuple[str, str], str] = {}
+    start = 0
+    for i, a in enumerate(actions):
+        stage = LOOP_AGENTS.get(a["agent"])
+        if not stage:
+            continue
+        detail = a["detail"] or {}
+        if a["action"] in ("generate_code", "registry_reuse"):
+            last_fp[(stage, _unit(detail))] = str(detail.get("fingerprint"))
+        if not _terminal(a["action"]):
+            continue
+        if a["action"].endswith("_written") and int(detail.get("llm_calls") or 0) > 0:
+            spent = [x for x in actions[start:i] if x["action"] in LLM_ACTIONS and _tokens(x) > 0
+                     and stage_of_agent(x["agent"]) == stage]
+            windows.append({"stage": stage, "unit": _unit(detail), "version": detail.get("version"),
+                            "fingerprint": last_fp.get((stage, _unit(detail))), "calls": len(spent),
+                            "tokens": sum(_tokens(x) for x in spent)})
+        start = i + 1
+    return windows
+
+
+def generation_cost(settings: Settings, actions: list[Mapping[str, Any]], versions: list[dict[str, Any]]) -> dict[str, Any]:
+    """One-time cost of the versions now in use: the generating invocation (with its heals) of each version that the
+    registry still holds as passed. Versions generated in an earlier run are not in this run's log and are listed."""
+    registry = Registry(settings.storage_root)
+    windows = generation_windows(actions)
+    per_stage: dict[str, dict[str, int]] = {}
+    missing: list[str] = []
+    for v in versions:
+        held = next((x for x in registry.versions(str(v["fingerprint"])) if x.number == v["version"]), None) \
+            if v.get("fingerprint") else None
+        found = [w for w in windows if (w["stage"], w["unit"], w["version"], w["fingerprint"]) ==
+                 (v["stage"], v["unit"], v["version"], v["fingerprint"])]
+        if held is None or held.status != "tests_passed" or not found:
+            missing.append(f"{v['stage']}/{v['unit']}")
+            continue
+        cell = per_stage.setdefault(v["stage"], {"calls": 0, "tokens": 0})
+        cell["calls"] += found[-1]["calls"]
+        cell["tokens"] += found[-1]["tokens"]
+    return {"per_stage": per_stage, "calls": sum(c["calls"] for c in per_stage.values()),
+            "tokens": sum(c["tokens"] for c in per_stage.values()), "not_in_log": missing}
 
 
 def code_versions(actions: list[Mapping[str, Any]], recon: Mapping[str, Mapping[str, Any] | None]) -> list[dict[str, Any]]:
     """The generated-code version used per unit (the last *_written action) and how it was obtained this run."""
-    latest: dict[tuple[str, str], Mapping[str, Any]] = {}
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    last_fp: dict[tuple[str, str], str] = {}
     for a in actions:
         stage = LOOP_AGENTS.get(a["agent"])
-        if stage and a["action"].endswith("_written"):
-            detail = a["detail"] or {}
-            latest[(stage, str(detail.get("table_id") or detail.get("entity")))] = detail
+        if not stage:
+            continue
+        detail = a["detail"] or {}
+        if a["action"] in ("generate_code", "registry_reuse"):
+            last_fp[(stage, _unit(detail))] = str(detail.get("fingerprint"))
+        if a["action"].endswith("_written"):
+            latest[(stage, _unit(detail))] = {**detail, "fingerprint": last_fp.get((stage, _unit(detail)))}
     generation: dict[tuple[str, str], str] = {}
     for t in (recon.get("bronze") or {}).get("tables", []):
         generation[("bronze", t["table_id"])] = t.get("generation", "")
@@ -73,7 +141,8 @@ def code_versions(actions: list[Mapping[str, Any]], recon: Mapping[str, Mapping[
     for name, o in ((recon.get("gold") or {}).get("outputs") or {}).items():
         generation[("gold", name)] = o.get("generation", "")
     return [{"stage": stage, "unit": unit, "version": d.get("version"), "attempts": d.get("attempts"),
-             "llm_calls": d.get("llm_calls"), "generation": generation.get((stage, unit), "")}
+             "llm_calls": d.get("llm_calls"), "fingerprint": d.get("fingerprint"),
+             "generation": generation.get((stage, unit), "")}
             for (stage, unit), d in sorted(latest.items())]
 
 
@@ -130,13 +199,23 @@ def quarantine_examples(settings: Settings, run_id: str, mask: Mask) -> dict[str
     return {"counts": dict(ordered), "examples": {code: examples[code] for code, _ in ordered}}
 
 
+def is_point_in_time(decision: Mapping[str, Any]) -> bool:
+    """An auto-accepted decision the policy scope exempted because its field is a point in time, not an interval."""
+    return decision.get("status") == "auto_accepted" and any(POINT_IN_TIME_NOTE in r for r in decision.get("reasons") or [])
+
+
 def human_decisions(requests: list[Mapping[str, Any]], spec: Mapping[str, Any] | None, mask: Mask) -> dict[str, Any]:
+    """The approval log lists only decisions that required approval (an old request row of an auto-accepted decision is
+    ignored); auto-accepted decisions go to their own table with their confidence."""
+    decisions = (spec or {}).get("decisions")
+    required = None if decisions is None else {d["id"] for d in decisions if d.get("approval_required")}
     log = [{"decision_id": r["decision_id"], "summary": mask(str(r["summary"])), "status": r["status"],
             "by": r.get("decided_by"), "at": r.get("decided_at"), "comment": mask(r["comment"]) if r.get("comment") else ""}
-           for r in requests]
-    auto = [{"id": d["id"], "kind": d["kind"], "summary": mask(d["summary"]), "tier": d["tier"],
+           for r in requests if required is None or r["decision_id"] in required]
+    auto = [{"id": d["id"], "kind": d["kind"], "summary": mask(d["summary"]),
+             "tier": POINT_IN_TIME_LABEL if is_point_in_time(d) else d["tier"],
              "reason": (d.get("reasons") or [""])[-1]}
-            for d in (spec or {}).get("decisions", []) if d.get("status") == "auto_accepted"]
+            for d in decisions or [] if d.get("status") == "auto_accepted"]
     return {"log": log, "auto_accepted": auto}
 
 
@@ -147,12 +226,13 @@ def collect(settings: Settings, ops: Any, run_id: str, mask: Mask) -> dict[str, 
     spec = _json(_layer(settings, "spec", run_id) / "pipeline_spec.approved.json")
     actions = ops.list_agent_actions(dsn, run_id)
     silver = recon["silver"] or {}
+    versions = code_versions(actions, recon)
     return {
         "run_id": run_id, "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "rule_pack": (spec or {}).get("rule_pack"),
         "sources": ops.list_source_files(dsn, run_id),
         "approval": (spec or {}).get("approval"),
-        "llm": llm_usage(actions), "versions": code_versions(actions, recon),
+        "llm": llm_usage(actions), "versions": versions, "generation_cost": generation_cost(settings, actions, versions),
         "layers": {k: (v or {}).get("status", "missing") if v else "missing" for k, v in recon.items()},
         "reconciliation": reconciliation_rows(recon["bronze"], recon["silver"]),
         "gold": gold_summary(recon["gold"]),
@@ -221,11 +301,19 @@ def render_html(d: Mapping[str, Any]) -> str:
                                                         for a in ap.get("approvers", [])]))
     else:
         add('<h3>Spec approval</h3><p class="mute">no approved spec for this run</p>')
-    add("<h3>LLM calls and tokens per stage</h3><p class=\"mute\">every logged call of this run, including earlier attempts</p>" + _table(["stage", "calls", "tokens"], [
-        [s, u["calls"], u["tokens"]] for s, u in d["llm"].items()] + (
-        [["total", sum(u["calls"] for u in d["llm"].values()), sum(u["tokens"] for u in d["llm"].values())]] if d["llm"]
-        else []), {1, 2}))
-    add("<h3>Generated code in use</h3>" + _table(["stage", "unit", "version", "this run", "heals", "llm calls"], [
+    llm, cost = d["llm"], d["generation_cost"]
+    add("<h3>LLM calls and tokens per stage</h3>" + _table(["stage", "calls", "tokens"], [
+        [s, u["calls"], u["tokens"]] for s, u in llm.items()] + ([
+        ["total: all attempts including failed ones", sum(u["calls"] for u in llm.values()),
+         sum(u["tokens"] for u in llm.values())],
+        ["one-time generation cost of the versions now in use", cost["calls"], cost["tokens"]]] if llm else []), {1, 2}))
+    detail = ", ".join(f"{s} {_fmt(c['tokens'])}" for s, c in cost["per_stage"].items())
+    note = ("The last line counts, for each version the registry still holds as passed, the generating invocation "
+            "(code, tests and its heals) and nothing from abandoned attempts" + (f" ({detail})" if detail else "") + ".")
+    if cost["not_in_log"]:
+        note += f" Generated in an earlier run, not in this log: {', '.join(cost['not_in_log'])}."
+    add(f'<p class="mute">{escape(note)}</p>')
+    add("<h3>Generated code in use</h3>" + _table(["stage", "unit", "version (incl. failed attempts)", "this run", "heals", "llm calls"], [
         [v["stage"], v["unit"], v["version"], v["generation"], v["attempts"], v["llm_calls"]] for v in d["versions"]], {2, 4, 5}))
 
     rec = d["reconciliation"]

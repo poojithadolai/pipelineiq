@@ -186,6 +186,27 @@ def pack_vocabulary(rule_pack_dir: str | Path) -> set[str]:
     return {w for n in names for w in re.split(r"[^A-Za-z]+", str(n).lower()) if len(w) > 2}
 
 
+PLATFORM_ID = re.compile(r"[TCDS]\d+")  # table, column, decision and signal ids of the pipeline itself
+
+
+def pack_identifiers(rule_pack_dir: str | Path) -> set[str]:
+    """The rule pack's own ids (entity names, rule ids, reason codes), lower case."""
+    path = Path(rule_pack_dir) / "rule_pack.yaml"
+    if not path.is_file():
+        return set()
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    reason_codes = doc.get("reason_codes") or {}
+    codes = reason_codes if isinstance(reason_codes, dict) else [c.get("code", "") for c in reason_codes]
+    ids = [*(doc.get("entities") or {}), *(r.get("id", "") for r in doc.get("rules") or []), *codes]
+    return {str(i).lower() for i in ids if i}
+
+
+def _only_identifiers(span: str, identifiers: frozenset[str]) -> bool:
+    """True when every token of ``span`` is a platform id (T03, C012, D05, S001) or one of the pack's own ids."""
+    tokens = re.findall(r"[A-Za-z0-9_]+", span)
+    return bool(tokens) and all(PLATFORM_ID.fullmatch(t) or t.lower() in identifiers for t in tokens)
+
+
 def _only_words_of(span: str, vocabulary: frozenset[str]) -> bool:
     words = re.findall(r"[A-Za-z]+", span)
     return bool(words) and all(w.lower() in vocabulary for w in words)
@@ -217,19 +238,23 @@ class MaskingGate:
         known_entities: Mapping[str, list[str]] | None = None,
         analyzer: Any | None = None,
         vocabulary: Iterable[str] = (),
+        identifiers: Iterable[str] = (),
     ) -> None:
         self.policy = policy
         self.entities = tuple(policy.entities)
         # Words of the rule pack's own schema (entity and field names): a statistical (NER) hit made only of such
         # words is a domain noun, not personal data (e.g. a capitalised noun at the start of a note).
         self.vocabulary = frozenset(w.lower() for w in vocabulary)
+        # The pack's own ids (rule ids, entity names, reason codes) and the platform's T/C/D/S ids are not people either.
+        self.identifiers = frozenset(i.lower() for i in identifiers)
         self._analyzer = analyzer or _build_analyzer(self.entities, known_entities or {})
 
     @classmethod
     def from_rule_pack(cls, rule_pack_dir: str | Path, files: Mapping[str, str | Path]) -> MaskingGate:
         """Build a gate from ``<rule_pack_dir>/pii_policy.yaml``; ``files`` maps file name to path."""
         policy = PiiPolicy.from_yaml(Path(rule_pack_dir) / "pii_policy.yaml")
-        return cls(policy, load_known_entities(policy, files), vocabulary=pack_vocabulary(rule_pack_dir))
+        return cls(policy, load_known_entities(policy, files), vocabulary=pack_vocabulary(rule_pack_dir),
+                   identifiers=pack_identifiers(rule_pack_dir))
 
     def is_sensitive(self, column: str) -> bool:
         """True when the policy marks ``column`` as sensitive."""
@@ -248,9 +273,9 @@ class MaskingGate:
         )
         if keep is not None:
             results = _trim_placeholders(results, text, keep)
-        if self.vocabulary:
-            results = [r for r in results if not (_is_statistical(r) and _only_words_of(text[r.start : r.end],
-                                                                                       self.vocabulary))]
+        results = [r for r in results if not (_is_statistical(r) and (
+            _only_identifiers(text[r.start : r.end], self.identifiers)
+            or (self.vocabulary and _only_words_of(text[r.start : r.end], self.vocabulary))))]
         accepted: list[Any] = []
         for r in sorted(results, key=lambda r: (_is_statistical(r), -(r.end - r.start), -r.score, r.start)):
             if all(r.end <= a.start or r.start >= a.end for a in accepted):

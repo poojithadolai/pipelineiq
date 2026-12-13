@@ -34,8 +34,8 @@ GOLD = {"run_id": RUN, "status": "ok", "period": ["2020-01-01", "2020-01-02"], "
 SPEC = {"run_id": RUN, "rule_pack": "toy", "approval": {"content_hash": "abcdef0123456789ffff", "approvers": [
     {"decision_id": "D03", "status": "approved", "decided_by": "alice", "decided_at": "2026-12-11 11:27:50"}]},
         "decisions": [{"id": "D01", "kind": "unit", "summary": "units are declared", "tier": "HIGH", "status": "auto_accepted",
-                       "reasons": ["declared in data -> HIGH"]},
-                      {"id": "D03", "kind": "time", "summary": "time basis", "tier": "LOW", "status": "approved", "reasons": []}]}
+                       "approval_required": False, "reasons": ["declared in data -> HIGH"]},
+                      {"id": "D03", "kind": "time", "summary": "time basis", "tier": "LOW", "status": "approved", "approval_required": True, "reasons": []}]}
 
 
 class ReportOps(FakeOps):
@@ -150,3 +150,68 @@ def test_script_fails_clearly_without_a_landed_run(telecom_settings, monkeypatch
     monkeypatch.setattr(build_run_report, "load_settings", lambda: telecom_settings)
     assert build_run_report.main(["build_run_report.py"]) == 1
     assert "run_landing_and_profile.py first" in capsys.readouterr().out
+
+
+def test_human_decisions_list_only_those_that_required_approval(run) -> None:
+    settings, ops = run
+    ops.create_approval_request("dsn", RUN, "D01", "stale request of an auto-accepted decision", [], {}, [])
+    d = collect(settings, ops, RUN, mask)["decisions"]
+    assert [r["decision_id"] for r in d["log"]] == ["D03"]
+    assert d["log"][0]["summary"] == "time basis for <PERSON>" and d["log"][0]["comment"] == "ok by <PERSON>"
+    assert [a["id"] for a in d["auto_accepted"]] == ["D01"]
+
+
+def test_point_in_time_auto_accepted_decisions_show_not_applicable_instead_of_low(run) -> None:
+    from pipelineiq.confidence import POINT_IN_TIME_NOTE
+    from pipelineiq.report import POINT_IN_TIME_LABEL
+
+    settings, ops = run
+    spec_path = settings.storage_root / "spec" / f"run_id={RUN}" / "pipeline_spec.approved.json"
+    spec = json.loads(spec_path.read_text())
+    reasons = ["evidence inferred -> LOW", f"time {POINT_IN_TIME_NOTE}: policy applies to interval timestamps only; auto-accepted"]
+    spec["decisions"].append({"id": "D04", "kind": "time", "summary": "event instants", "tier": "LOW",
+                              "status": "auto_accepted", "reasons": reasons})
+    spec["decisions"].append({"id": "D09", "kind": "time", "summary": "inferred only", "tier": "LOW",
+                              "status": "auto_accepted", "reasons": ["evidence inferred -> LOW"]})
+    spec_path.write_text(json.dumps(spec))
+    auto = {a["id"]: a for a in collect(settings, ops, RUN, mask)["decisions"]["auto_accepted"]}
+    assert auto["D04"]["tier"] == POINT_IN_TIME_LABEL == "not applicable (point-in-time field)"
+    assert auto["D04"]["reason"] == reasons[-1]  # the reason text is kept
+    assert auto["D01"]["tier"] == "HIGH" and auto["D09"]["tier"] == "LOW"  # only point-in-time ones are relabelled
+    html = render_html(collect(settings, ops, RUN, mask))
+    assert "not applicable (point-in-time field)" in html and "version (incl. failed attempts)" in html
+
+
+def test_generation_cost_counts_only_the_generating_invocation_of_versions_in_use(run) -> None:
+    from pipelineiq.codegen.registry import Registry
+
+    settings, ops = run
+    registry = Registry(settings.storage_root)
+    ok = registry.add("fpA", "code", "tests", 0, None, table_id="E1", status="tests_passed", kind="silver")
+    registry.add("fpB", "code", "tests", 0, None, table_id="E2", status="generated", kind="silver")  # never passed
+    ops.rows = [
+        # an abandoned first attempt of E1: spent tokens, never written
+        action("silver_code_generator", "agent_step", {"tokens": 1000}),
+        action("silver_loop", "generate_code", {"entity": "E1", "fingerprint": "fpA"}),
+        action("silver_loop", "silver_generation_failed", {"entity": "E1"}, "failed"),
+        # the generating invocation of the version in use: code, tests, one heal (one test call was rejected)
+        action("silver_code_generator", "agent_step", {"tokens": 100}),
+        action("silver_loop", "generate_code", {"entity": "E1", "fingerprint": "fpA"}),
+        action("silver_test_generator", "agent_step", {"tokens": 50}, "rejected"),
+        action("silver_healer", "agent_step", {"tokens": 30}),
+        action("silver_loop", "silver_written", {"entity": "E1", "version": ok.number, "attempts": 1, "llm_calls": 3}),
+        # E2's version is not held as passed by the registry: not counted
+        action("silver_code_generator", "agent_step", {"tokens": 7}),
+        action("silver_loop", "generate_code", {"entity": "E2", "fingerprint": "fpB"}),
+        action("silver_loop", "silver_written", {"entity": "E2", "version": 1, "attempts": 0, "llm_calls": 1}),
+        # a later invocation reuses E1: no new calls, same version
+        action("silver_loop", "registry_reuse", {"entity": "E1", "fingerprint": "fpA", "version": ok.number}),
+        action("silver_loop", "silver_written", {"entity": "E1", "version": ok.number, "attempts": 0, "llm_calls": 0}),
+    ]
+    d = collect(settings, ops, RUN, mask)
+    assert d["llm"]["silver"] == {"calls": 5, "tokens": 1187}  # every call that spent tokens, failed attempts too
+    cost = d["generation_cost"]
+    assert cost["tokens"] == 180 and cost["calls"] == 3 and cost["per_stage"] == {"silver": {"calls": 3, "tokens": 180}}
+    assert cost["not_in_log"] == ["silver/E2"]
+    html = render_html(d)
+    assert "all attempts including failed ones" in html and "one-time generation cost of the versions now in use" in html

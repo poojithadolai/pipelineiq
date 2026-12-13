@@ -145,10 +145,13 @@ def targets_interval_timestamp(draft: DecisionDraft, output: PlannerOutput, pack
     return False
 
 
+POINT_IN_TIME_NOTE = "on a point-in-time field"  # marker in the reasons of a decision the policy scope auto-accepts
+
+
 def apply_scope(conf: Confidence, draft: DecisionDraft, output: PlannerOutput, pack: RulePack) -> Confidence:
     """Policy scope: decisions of ``interval_only_kinds`` need a human only for interval timestamps."""
     if draft.kind in pack.approval_policy.interval_only_kinds and not targets_interval_timestamp(draft, output, pack):
-        reasons = [*conf.reasons, f"{draft.kind.value} on a point-in-time field: policy applies to interval timestamps only; auto-accepted"]
+        reasons = [*conf.reasons, f"{draft.kind.value} {POINT_IN_TIME_NOTE}: policy applies to interval timestamps only; auto-accepted"]
         return Confidence(conf.tier, conf.coverage, False, reasons)
     return conf
 

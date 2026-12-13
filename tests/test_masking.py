@@ -127,3 +127,57 @@ def test_pack_vocabulary_comes_from_entity_and_field_names() -> None:
     words = pack_vocabulary(ROOT / "tests" / "fixtures" / "rulepacks" / "telecom_min")
     assert words and all(w.islower() and w.isalpha() for w in words)
     assert pack_vocabulary(ROOT / "no_such_pack") == set()
+
+
+class _NerStub:
+    """A name detector that flags every capitalised-looking token and id as a statistical PERSON hit."""
+
+    def __init__(self, spans: list[str]) -> None:
+        self.spans = spans
+
+    def analyze(self, text: str, language: str, entities: list[str], score_threshold: float) -> list:
+        from presidio_analyzer import RecognizerResult
+
+        found = []
+        for span in self.spans:
+            at = text.find(span)
+            if at >= 0:
+                found.append(RecognizerResult("PERSON", at, at + len(span), 0.85,
+                                              recognition_metadata={"recognizer_name": "SpacyRecognizer"}))
+        return found
+
+
+def _stub_gate(spans: list[str], identifiers: tuple[str, ...] = ()) -> MaskingGate:
+    return MaskingGate(PiiPolicy.from_yaml(PACK / "pii_policy.yaml"), analyzer=_NerStub(spans), identifiers=identifiers)
+
+
+@pytest.mark.parametrize("ident", ["T03", "C012", "D05", "S001", "T3"])
+def test_platform_ids_flagged_as_a_name_are_not_masked(ident: str) -> None:
+    text = f"{ident} voltage timestamps already identify interval starts"
+    assert _stub_gate([ident]).mask_text(text).text == text
+
+
+def test_pack_rule_and_entity_ids_flagged_as_a_name_are_not_masked() -> None:
+    text = "rule energy_present fired on meter_reading"
+    gate = _stub_gate(["energy_present", "meter_reading"], ("energy_present", "meter_reading"))
+    assert gate.mask_text(text).text == text
+    assert _stub_gate(["energy_present"]).mask_text(text).text == "rule <PERSON> fired on meter_reading"  # unknown id
+
+
+def test_real_names_are_still_masked_next_to_ids() -> None:
+    gate = _stub_gate(["D05", "Alan Blake", "Alan Blake D05"], ("energy_present",))
+    assert gate.mask_text("D05 noted by Alan Blake").text == "D05 noted by <PERSON>"
+    assert _stub_gate(["D05 Alan Blake"]).mask_text("D05 Alan Blake called").text == "<PERSON> called"  # mixed span
+
+
+def test_pack_identifiers_come_from_rules_entities_and_reason_codes() -> None:
+    from pipelineiq.masking import pack_identifiers
+
+    ids = pack_identifiers(PACK)
+    assert {"energy_present", "meter_reading", "missing_value"} <= ids
+    assert pack_identifiers(ROOT / "no_such_pack") == set()
+
+
+def test_the_real_detector_keeps_ids_and_still_masks_a_person(gate: MaskingGate) -> None:
+    out = gate.mask_text("D05 voltage timestamps and T03 C012 S001; rule energy_present; call Alan Blake").text
+    assert out.startswith("D05 voltage timestamps and T03 C012 S001; rule energy_present") and "Alan Blake" not in out

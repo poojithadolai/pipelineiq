@@ -20,7 +20,7 @@ flowchart LR
     C_OPS_STORE["ops_store.py"]
     C_LANDING["landing.py"]
     C_PROFILER["profiler.py  deterministic profile"]
-    C_MASKING["masking.py  MaskingGate"]
+    C_MASKING["masking.py  MaskingGate; NER hits made only of pack vocabulary or platform/pack ids are not personal"]
     C_GUARDED_LLM["guarded_llm.py"]
     C_RULEPACK["rulepack.py  loader and validation"]
     C_SIGNALS["profile_signals.py  S001.."]
@@ -49,7 +49,7 @@ flowchart LR
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
     C_EVALUATOR["evaluation/evaluator.py  record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval"]
     C_ORCHESTRATION["orchestration.py  run_script"]
-    C_REPORT["report.py  collect and render_html build one self-contained run report with masked free text"]
+    C_REPORT["report.py  collect and render_html build one self-contained run report with masked free text; token cost over all attempts and for the versions in use"]
     SENSOR_APPROVAL_GATE["ApprovalGateSensor  reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly"]
     C_GOLD_CONTRACT["codegen/gold_contract.py  Gold contract - calendar"]
     C_GOLD_PLAN["codegen/gold_plan.py  per-output plan from the pack gold section"]
@@ -302,7 +302,7 @@ Dashed boxes are pending (not built yet).
 | C_OPS_STORE | ops_store.py | done | src/pipelineiq/ops_store.py |
 | C_LANDING | landing.py | done | src/pipelineiq/landing.py |
 | C_PROFILER | profiler.py (deterministic profile) | done | src/pipelineiq/profiler.py |
-| C_MASKING | masking.py (MaskingGate) | done | src/pipelineiq/masking.py |
+| C_MASKING | masking.py (MaskingGate; NER hits made only of pack vocabulary or platform/pack ids are not personal) | done | src/pipelineiq/masking.py |
 | C_GUARDED_LLM | guarded_llm.py | done | src/pipelineiq/guarded_llm.py |
 | C_RULEPACK | rulepack.py (loader and validation) | done | src/pipelineiq/rulepack.py |
 | C_SIGNALS | profile_signals.py (S001..) | done | src/pipelineiq/profile_signals.py |
@@ -331,7 +331,7 @@ Dashed boxes are pending (not built yet).
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
 | C_EVALUATOR | evaluation/evaluator.py (record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval | done | src/pipelineiq/evaluation/evaluator.py |
 | C_ORCHESTRATION | orchestration.py (run_script | done | src/pipelineiq/orchestration.py |
-| C_REPORT | report.py (collect and render_html build one self-contained run report with masked free text) | done | src/pipelineiq/report.py |
+| C_REPORT | report.py (collect and render_html build one self-contained run report with masked free text; token cost over all attempts and for the versions in use) | done | src/pipelineiq/report.py |
 | SENSOR_APPROVAL_GATE | ApprovalGateSensor (reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly) | done | dags/pipelineiq_dag.py |
 | C_GOLD_CONTRACT | codegen/gold_contract.py (Gold contract - calendar | done | src/pipelineiq/codegen/gold_contract.py |
 | C_GOLD_PLAN | codegen/gold_plan.py (per-output plan from the pack gold section) | done | src/pipelineiq/codegen/gold_plan.py |

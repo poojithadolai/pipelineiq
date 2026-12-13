@@ -26,7 +26,7 @@ nodes:
   - {id: C_OPS_STORE, type: component, name: ops_store.py, path: src/pipelineiq/ops_store.py, status: done}
   - {id: C_LANDING, type: component, name: landing.py, path: src/pipelineiq/landing.py, status: done}
   - {id: C_PROFILER, type: component, name: profiler.py (deterministic profile), path: src/pipelineiq/profiler.py, status: done}
-  - {id: C_MASKING, type: component, name: masking.py (MaskingGate), path: src/pipelineiq/masking.py, status: done}
+  - {id: C_MASKING, type: component, name: masking.py (MaskingGate; NER hits made only of pack vocabulary or platform/pack ids are not personal), path: src/pipelineiq/masking.py, status: done}
   - {id: C_GUARDED_LLM, type: component, name: guarded_llm.py, path: src/pipelineiq/guarded_llm.py, status: done}
   - {id: C_RULEPACK, type: component, name: rulepack.py (loader and validation), path: src/pipelineiq/rulepack.py, status: done}
   - {id: C_SIGNALS, type: component, name: profile_signals.py (S001..), path: src/pipelineiq/profile_signals.py, status: done}
@@ -75,7 +75,7 @@ nodes:
   - {id: DEC_GOLD_DECLARATIVE, type: decision, name: Gold is declared in the rule pack (calendar, period, measure, population, pricing chain, gap reasons, outputs by kind); src holds only the kind semantics}
   - {id: DEC_MASK_PACK_VOCABULARY, type: decision, name: NER hits made only of the pack's entity/field-name words are not personal data}
   - {id: C_ORCHESTRATION, type: component, name: orchestration.py (run_script, approval_gate_status, gate_instructions; no pipeline logic), path: src/pipelineiq/orchestration.py, status: done}
-  - {id: C_REPORT, type: component, name: report.py (collect and render_html build one self-contained run report with masked free text), path: src/pipelineiq/report.py, status: done}
+  - {id: C_REPORT, type: component, name: report.py (collect and render_html build one self-contained run report with masked free text; token cost over all attempts and for the versions in use), path: src/pipelineiq/report.py, status: done}
   - {id: DAG_PIPELINEIQ, type: script, name: dags/pipelineiq_dag.py (landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom, optional run_id param resumes), status: done}
   - {id: SENSOR_APPROVAL_GATE, type: component, name: ApprovalGateSensor (reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly), path: dags/pipelineiq_dag.py, status: done}
   - {id: DAG_DEV_EVALUATION, type: script, name: dags/pipelineiq_dev_evaluation_dag.py (DEV ONLY, paused by default, separate from production; runs run_evaluation.py), status: done}
