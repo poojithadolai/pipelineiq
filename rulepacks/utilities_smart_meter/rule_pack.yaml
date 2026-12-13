@@ -132,11 +132,11 @@ rules:
   - {id: energy_present, type: not_null, entity: meter_reading, field: energy_kwh, reason_code: MISSING_VALUE}
   - {id: energy_non_negative, type: range, entity: meter_reading, field: energy_kwh, min: 0.0, reason_code: NEG_CONSUMPTION}
   - {id: energy_max_per_interval, type: range, entity: meter_reading, field: energy_kwh, max: 25.0, reason_code: OUTLIER_SPIKE}
-  - {id: reading_timestamp_valid, type: not_null, entity: meter_reading, field: interval_start, reason_code: BAD_TIMESTAMP, description: Applies to the parsed timestamp; unparseable text becomes null.}
+  - {id: reading_timestamp_valid, type: valid_timestamp, entity: meter_reading, field: interval_start, reason_code: BAD_TIMESTAMP, description: "Applies to the parsed timestamp: unparseable text becomes null; a reading cannot start after it was received."}
   - {id: voltage_present, type: not_null, entity: voltage_reading, field: voltage_v, reason_code: MISSING_VALUE}
   - {id: voltage_range, type: range, entity: voltage_reading, field: voltage_v, min: 180.0, max: 280.0, reason_code: VOLTAGE_OUT_OF_RANGE}
-  - {id: voltage_timestamp_valid, type: not_null, entity: voltage_reading, field: interval_start, reason_code: BAD_TIMESTAMP}
-  - {id: manual_read_date_valid, type: not_null, entity: manual_read, field: read_date, reason_code: BAD_TIMESTAMP}
+  - {id: voltage_timestamp_valid, type: valid_timestamp, entity: voltage_reading, field: interval_start, reason_code: BAD_TIMESTAMP}
+  - {id: manual_read_date_valid, type: valid_timestamp, entity: manual_read, field: read_date, reason_code: BAD_TIMESTAMP}
   - {id: reading_duplicate_exact, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: keep_first, reason_code: DUP_EXACT, description: "Records with the same key and identical canonical values: the first by source and locator order is kept, later copies fire."}
   - {id: reading_duplicate_conflict, type: duplicate, entity: meter_reading, key: [meter_id, interval_start], policy: quarantine_all_on_conflict, reason_code: DUP_CONFLICT, description: "Records with the same key but different canonical values: every copy fires."}
   - id: reading_meter_registered

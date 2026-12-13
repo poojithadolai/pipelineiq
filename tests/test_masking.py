@@ -113,3 +113,17 @@ def test_gate_is_driven_by_the_pack_policy_not_by_code() -> None:
     assert gate.is_sensitive("subscriber_name") and not gate.is_sensitive("full_name")
     assert gate.mask_text("Please ring Ann Lee back").text == "Please ring <PERSON> back"
     assert gate.mask_value("anything", "subscriber_name").text == "<PERSON>"
+
+
+def test_ner_hit_made_of_pack_vocabulary_is_not_personal(gate: MaskingGate) -> None:
+    # A capitalised schema noun at the start of a note is not a name; real names around it are still masked.
+    assert gate.mask_text("Meter box locked, key held by caretaker.").text == "Meter box locked, key held by caretaker."
+    assert "Alan Blake" not in (gate.mask_text("Meter faulty, spoke to Alan Blake on site.").text or "")
+
+
+def test_pack_vocabulary_comes_from_entity_and_field_names() -> None:
+    from pipelineiq.masking import pack_vocabulary
+
+    words = pack_vocabulary(ROOT / "tests" / "fixtures" / "rulepacks" / "telecom_min")
+    assert words and all(w.islower() and w.isalpha() for w in words)
+    assert pack_vocabulary(ROOT / "no_such_pack") == set()

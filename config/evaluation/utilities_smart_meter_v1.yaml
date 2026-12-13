@@ -1,0 +1,32 @@
+# How to read the answer key of the synthetic dataset utilities_smart_meter_v1.
+# Used ONLY by src/pipelineiq/evaluation/evaluator.py (the single reader of the answer key). Never read by the
+# planner, profiler, rule pack loader, code generation or any prompt builder.
+dataset: utilities_smart_meter_v1
+dataset_dir: data/synthetic/utilities_smart_meter_v1
+rule_pack: utilities_smart_meter
+manifest: dataset_manifest.json
+outcomes: expected_outcomes.csv
+pii: pii_ground_truth.csv
+gaps: expected_gaps.csv
+outcome_columns:
+  record_ref: record_ref
+  entity: entity
+  status: expected_status
+  reason_code: reason_code
+  flag: expected_flag
+  value: expected_value
+  timestamp: true_interval_start_utc
+status_values: {silver: SILVER, quarantine: QUARANTINE}
+pii_columns: {source_file: source_file, locator: locator, column: field, entity_type: entity_type, text: text}
+gap_columns: {cause: cause}
+# answer-key entity -> pipeline entity, the silver field compared with the expected value / expected timestamp
+entities:
+  reading: {entity: meter_reading, value_field: energy_kwh, timestamp_field: interval_start}
+  voltage: {entity: voltage_reading, value_field: voltage_v, timestamp_field: interval_start}
+  field_read: {entity: manual_read, value_field: register_kwh}
+  meter_registry: {entity: meter_registry}
+  customer_master: {entity: customer}
+  customer_tariff: {entity: customer_tariff}
+  tariff_master: {entity: tariff}
+  event: {entity: meter_event}
+value_abs_tolerance: 0.0000005

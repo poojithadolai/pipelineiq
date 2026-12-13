@@ -173,6 +173,24 @@ def _build_analyzer(entities: Iterable[str], known: Mapping[str, list[str]]) -> 
     return AnalyzerEngine(registry=registry, nlp_engine=nlp_engine, supported_languages=["en"])
 
 
+def pack_vocabulary(rule_pack_dir: str | Path) -> set[str]:
+    """The words of a rule pack's entity and field names (``a_b`` gives ``a`` and ``b``), lower case."""
+    path = Path(rule_pack_dir) / "rule_pack.yaml"
+    if not path.is_file():
+        return set()
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    names: list[str] = []
+    for entity, body in (doc.get("entities") or {}).items():
+        names.append(entity)
+        names.extend((body or {}).get("fields") or {})
+    return {w for n in names for w in re.split(r"[^A-Za-z]+", str(n).lower()) if len(w) > 2}
+
+
+def _only_words_of(span: str, vocabulary: frozenset[str]) -> bool:
+    words = re.findall(r"[A-Za-z]+", span)
+    return bool(words) and all(w.lower() in vocabulary for w in words)
+
+
 def _trim_placeholders(results: list[Any], text: str, keep: re.Pattern[str]) -> list[Any]:
     """Cut every placeholder out of the detected spans; spans left empty are dropped."""
     spans = [m.span() for m in keep.finditer(text)]
@@ -198,16 +216,20 @@ class MaskingGate:
         policy: PiiPolicy,
         known_entities: Mapping[str, list[str]] | None = None,
         analyzer: Any | None = None,
+        vocabulary: Iterable[str] = (),
     ) -> None:
         self.policy = policy
         self.entities = tuple(policy.entities)
+        # Words of the rule pack's own schema (entity and field names): a statistical (NER) hit made only of such
+        # words is a domain noun, not personal data (e.g. a capitalised noun at the start of a note).
+        self.vocabulary = frozenset(w.lower() for w in vocabulary)
         self._analyzer = analyzer or _build_analyzer(self.entities, known_entities or {})
 
     @classmethod
     def from_rule_pack(cls, rule_pack_dir: str | Path, files: Mapping[str, str | Path]) -> MaskingGate:
         """Build a gate from ``<rule_pack_dir>/pii_policy.yaml``; ``files`` maps file name to path."""
         policy = PiiPolicy.from_yaml(Path(rule_pack_dir) / "pii_policy.yaml")
-        return cls(policy, load_known_entities(policy, files))
+        return cls(policy, load_known_entities(policy, files), vocabulary=pack_vocabulary(rule_pack_dir))
 
     def is_sensitive(self, column: str) -> bool:
         """True when the policy marks ``column`` as sensitive."""
@@ -226,6 +248,9 @@ class MaskingGate:
         )
         if keep is not None:
             results = _trim_placeholders(results, text, keep)
+        if self.vocabulary:
+            results = [r for r in results if not (_is_statistical(r) and _only_words_of(text[r.start : r.end],
+                                                                                       self.vocabulary))]
         accepted: list[Any] = []
         for r in sorted(results, key=lambda r: (_is_statistical(r), -(r.end - r.start), -r.score, r.start)):
             if all(r.end <= a.start or r.start >= a.end for a in accepted):

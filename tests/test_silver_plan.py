@@ -368,3 +368,14 @@ def test_contract_and_test_instructions_agree_that_a_null_date_never_quarantines
     tester = load_agent_spec("silver_test_generator").instructions
     assert "never\n   assert that it is absent from silver" in tester or "never assert that it is absent" in tester
     assert "not in silver" not in tester
+
+
+def test_contract_defines_valid_timestamp_and_bronze_aware_schema_flag() -> None:
+    from pipelineiq.codegen.silver_contract import RULE_SEMANTICS
+    from pipelineiq.rulepack import FLAG_SEMANTICS, FlagCondition
+
+    assert "load_ts" in RULE_SEMANTICS["valid_timestamp"] and "after" in RULE_SEMANTICS["valid_timestamp"]
+    assert "never on whether the preferred column exists" in FLAG_SEMANTICS[FlagCondition.SOURCE_NAME_MAPPED]
+    instructions = (Path(__file__).resolve().parents[1] / "src" / "pipelineiq" / "agents" / "definitions"
+                    / "silver_test_generator.md").read_text(encoding="utf-8")
+    assert "preferred AND" in instructions

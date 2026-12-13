@@ -118,7 +118,11 @@ class FlagCondition(StrEnum):
 
 FLAG_SEMANTICS: dict[FlagCondition, str] = {
     FlagCondition.SOURCE_NAME_MAPPED: "the record's source field names were mapped from an alternate (drifted) name: "
-                                      "the value was read from the alternate column of a rename_variant",
+                                      "the value was read from the alternate column of a rename_variant (the preferred column's "
+                                      "value is null and the alternate's is not). Bronze tables hold the union of the "
+                                      "columns of all records of a source, so the preferred column is usually PRESENT "
+                                      "in the table with a null value: the flag depends only on which column the "
+                                      "record's value came from, never on whether the preferred column exists",
     FlagCondition.CONVERSION_APPLIED: "a unit conversion was actually applied to this record's value (the record's unit "
                                       "differed from the target unit); never merely because a conversion is allowed",
     FlagCondition.NON_DEFAULT_DATE_FORMAT: "a text date was parsed with a format other than the column's default "
@@ -156,6 +160,13 @@ class _Rule(_Model):
 
 class NotNullRule(_Rule):
     type: Literal["not_null"]
+    field: str
+
+
+class ValidTimestampRule(_Rule):
+    """A date or timestamp that is missing, unparseable or later than the moment the record was loaded is invalid."""
+
+    type: Literal["valid_timestamp"]
     field: str
 
 
@@ -220,7 +231,8 @@ class MonotonicRule(_Rule):
 
 
 Rule = Annotated[
-    NotNullRule | RangeRule | AllowedValuesRule | DuplicateRule | ReferenceRule | ValidityWindowRule | MonotonicRule,
+    NotNullRule | ValidTimestampRule | RangeRule | AllowedValuesRule | DuplicateRule | ReferenceRule | ValidityWindowRule
+    | MonotonicRule,
     Field(discriminator="type"),
 ]
 
@@ -403,6 +415,8 @@ class RulePack(_Model):
                 kind = check(rule.entity, rule.field, where)
                 if rule.type == "range" and kind is not None and kind not in _NUMERIC:
                     errors.append(f"{where}: range field must be numeric")
+                if rule.type == "valid_timestamp" and kind is not None and kind not in _TEMPORAL:
+                    errors.append(f"{where}: valid_timestamp field must be date or timestamp")
 
         for agg in self.aggregates:
             where = f"aggregate {agg.id}"

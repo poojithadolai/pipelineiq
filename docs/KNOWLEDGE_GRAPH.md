@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-11. Nodes: 119, edges: 146.
+Updated: 2026-12-13. Nodes: 127, edges: 159.
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ flowchart LR
     C_SANDBOX["codegen/sandbox.py  subprocess runner"]
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
-    C_EVALUATOR["evaluator  scores vs answer key"]
+    C_EVALUATOR["evaluation/evaluator.py  record-level scores vs answer key; the ONLY reader of it"]
   end
   subgraph agents[Agents]
     A_SILVER_AGENTS["Silver Code Generator"]
@@ -67,6 +67,7 @@ flowchart LR
     D_GENERATED["data/lake/generated/ fingerprint /v N /  code.py tests.py meta.json"]
     D_BRONZE_RECON["data/lake/bronze/run_id=*/reconciliation.json"]
     D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
+    D_EVALUATION["data/lake/eval/run_id=*/evaluation.json + evaluation.md  for people only"]
     D_SOURCES["4 source extracts  MDM csv"]
     D_REFERENCE["reference data  customer_master"]
     D_ANSWER_KEY["ground_truth/  answer key; agents must never see"]
@@ -94,6 +95,7 @@ flowchart LR
     X_PRESIDIO["Presidio + spaCy en_core_web_sm"]
   end
   subgraph configs[Configuration]
+    CFG_EVAL_UTIL["evaluation config  answer-key file and column names"]
     CFG_PACK_UTIL["rulepacks/utilities_smart_meter"]
     CFG_PACK_TELECOM["telecom_min proof pack  test fixture"]
     CFG_AGENT_DEFS["agents/definitions/*.md  profiler.md"]
@@ -211,9 +213,13 @@ flowchart LR
   C_SILVER -->|writes| D_SILVER_RECON
   D_BRONZE_RECON -->|green_required_by| C_SILVER
   C_SILVER -->|implements| L_SILVER
+  CFG_EVAL_UTIL -->|configures| C_EVALUATOR
+  C_EVALUATOR -->|reads| D_SILVER
+  C_EVALUATOR -->|reads| D_QUARANTINE
+  C_EVALUATOR -->|reads_raw_values_for_mismatc| D_BRONZE
+  C_EVALUATOR -->|writes| D_EVALUATION
   style L_LEDGER stroke-dasharray: 5 5
   style L_GOLD stroke-dasharray: 5 5
-  style C_EVALUATOR stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
   style T_LEDGER stroke-dasharray: 5 5
@@ -232,6 +238,8 @@ Dashed boxes are pending (not built yet).
 | P_BLIND_TESTS | Test generator blind to code; code generator blind to answer key |  |  |
 | P_RECONCILE | landed = silver + quarantine |  |  |
 | P_NEUTRAL_SRC | src/ is domain-neutral; domain lives in rule packs |  |  |
+| INV_ANSWER_KEY_EVALUATOR_ONLY | The answer key is read only by the evaluator; nothing else in src/ or scripts/ mentions it; no generation module imports pipelineiq.evaluation (tests/test_evaluator.py) |  |  |
+| P_NO_OVERFITTING | Evaluator findings are fixed only at a general level (pack rule definition |  |  |
 
 ## Data layers
 
@@ -282,7 +290,7 @@ Dashed boxes are pending (not built yet).
 | C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
-| C_EVALUATOR | evaluator (scores vs answer key) | pending |  |
+| C_EVALUATOR | evaluation/evaluator.py (record-level scores vs answer key; the ONLY reader of it) | done | src/pipelineiq/evaluation/evaluator.py |
 
 ## Agents
 
@@ -302,6 +310,7 @@ Dashed boxes are pending (not built yet).
 
 | id | name | status | path / note |
 |---|---|---|---|
+| CFG_EVAL_UTIL | evaluation config (answer-key file and column names |  | config/evaluation/utilities_smart_meter_v1.yaml |
 | CFG_PACK_UTIL | rulepacks/utilities_smart_meter |  | rulepacks/utilities_smart_meter/ |
 | CFG_PACK_TELECOM | telecom_min proof pack (test fixture) |  | tests/fixtures/rulepacks/telecom_min/ |
 | CFG_AGENT_DEFS | agents/definitions/*.md (profiler.md |  |  |
@@ -317,6 +326,7 @@ Dashed boxes are pending (not built yet).
 | D_GENERATED | data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json) |  |  |
 | D_BRONZE_RECON | data/lake/bronze/run_id=*/reconciliation.json |  |  |
 | D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
+| D_EVALUATION | data/lake/eval/run_id=*/evaluation.json + evaluation.md (for people only) |  |  |
 | D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
 | D_REFERENCE | reference data (customer_master |  |  |
 | D_ANSWER_KEY | ground_truth/ (answer key; agents must never see) |  | data/synthetic/utilities_smart_meter_v1/ground_truth/ |
@@ -344,6 +354,7 @@ Dashed boxes are pending (not built yet).
 | id | name | status | path / note |
 |---|---|---|---|
 | S_RUN_SILVER | scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine |  |  |
+| S_RUN_EVALUATION | run_evaluation.py <run_id> | done | scripts/pipeline/run_evaluation.py |
 | S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
 | S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
@@ -374,6 +385,9 @@ Dashed boxes are pending (not built yet).
 | DEC_SILVER_PER_ENTITY | One generated Silver transform per entity; references use validated Silver of the referenced entity; platform masks PII before the transform; one primary reason by pack precedence |  |  |
 | DEC_PLATFORM_STRPTIME | The platform derives Python strptime formats from the chrono spec formats; generated code never translates formats; a null or unparseable date never quarantines by itself |  |  |
 | DEC_SAME_FAILURE_RETEST | Same failing assertion after two heals -> regenerate the tests once (blind) before the gate; passing entities withdraw stale SILVER gates |  |  |
+| DEC_VALID_TIMESTAMP | Rule type valid_timestamp (null or later than the record's load_ts) for every BAD_TIMESTAMP rule |  |  |
+| DEC_SCHEMA_FLAG_BRONZE_UNION | SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns |  |  |
+| DEC_MASK_PACK_VOCABULARY | NER hits made only of the pack's entity/field-name words are not personal data |  |  |
 | DEC_MASK_CODE | Masking is deterministic code |  |  |
 | DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |
 | DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |

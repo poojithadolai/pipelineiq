@@ -2,7 +2,7 @@
 # Types: principle, layer, component, agent, config, data_asset, db_table, script, external, decision, step
 # Update this file whenever a component, table, agent, rule or decision changes; then run
 #   python scripts/dev/render_knowledge_graph.py
-updated: 2026-12-11
+updated: 2026-12-13
 nodes:
   # --- principles
   - {id: P_AGENTS_BUILD, type: principle, name: Agents write code; gates decide}
@@ -64,7 +64,15 @@ nodes:
   - {id: D_GENERATED, type: data_asset, name: data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json)}
   - {id: D_BRONZE_RECON, type: data_asset, name: data/lake/bronze/run_id=*/reconciliation.json}
   - {id: D_BRONZE, type: data_asset, name: data/lake/bronze/run_id=*/T##.parquet}
-  - {id: C_EVALUATOR, type: component, name: evaluator (scores vs answer key), status: pending}
+  - {id: C_EVALUATOR, type: component, name: evaluation/evaluator.py (record-level scores vs answer key; the ONLY reader of it), path: src/pipelineiq/evaluation/evaluator.py, status: done}
+  - {id: S_RUN_EVALUATION, type: script, name: run_evaluation.py <run_id>, path: scripts/pipeline/run_evaluation.py, status: done}
+  - {id: CFG_EVAL_UTIL, type: config, name: evaluation config (answer-key file and column names, entity map, tolerance), path: config/evaluation/utilities_smart_meter_v1.yaml}
+  - {id: D_EVALUATION, type: data_asset, name: data/lake/eval/run_id=*/evaluation.json + evaluation.md (for people only)}
+  - {id: INV_ANSWER_KEY_EVALUATOR_ONLY, type: principle, name: The answer key is read only by the evaluator; nothing else in src/ or scripts/ mentions it; no generation module imports pipelineiq.evaluation (tests/test_evaluator.py)}
+  - {id: P_NO_OVERFITTING, type: principle, name: Evaluator findings are fixed only at a general level (pack rule definition, contract, planner/profiler, test instructions, masking); never record ids, values or dataset-only rules}
+  - {id: DEC_VALID_TIMESTAMP, type: decision, name: Rule type valid_timestamp (null or later than the record's load_ts) for every BAD_TIMESTAMP rule}
+  - {id: DEC_SCHEMA_FLAG_BRONZE_UNION, type: decision, name: SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns}
+  - {id: DEC_MASK_PACK_VOCABULARY, type: decision, name: NER hits made only of the pack's entity/field-name words are not personal data}
   # --- agents
   - {id: A_PROFILER, type: agent, name: Profiler agent, path: src/pipelineiq/agents/profiler_agent.py, definition: src/pipelineiq/agents/definitions/profiler.md, status: done}
   - {id: A_PLANNER, type: agent, name: Planner agent, path: src/pipelineiq/agents/planner_agent.py, definition: src/pipelineiq/agents/definitions/planner.md, status: done, note: not yet run against the real LLM}
@@ -281,3 +289,16 @@ edges:
   - {from: DEC_PLATFORM_STRPTIME, to: C_SILVER_PLAN, rel: shapes}
   - {from: DEC_PLATFORM_STRPTIME, to: C_SILVER_CONTRACT, rel: shapes}
   - {from: DEC_SAME_FAILURE_RETEST, to: C_SILVER_LOOP, rel: shapes}
+  - {from: S_RUN_EVALUATION, to: C_EVALUATOR, rel: runs}
+  - {from: CFG_EVAL_UTIL, to: C_EVALUATOR, rel: configures}
+  - {from: C_EVALUATOR, to: D_SILVER, rel: reads}
+  - {from: C_EVALUATOR, to: D_QUARANTINE, rel: reads}
+  - {from: C_EVALUATOR, to: D_BRONZE, rel: reads_raw_values_for_mismatches}
+  - {from: C_EVALUATOR, to: D_EVALUATION, rel: writes}
+  - {from: INV_ANSWER_KEY_EVALUATOR_ONLY, to: C_EVALUATOR, rel: constrains}
+  - {from: P_NO_OVERFITTING, to: D_EVALUATION, rel: governs_use_of}
+  - {from: DEC_VALID_TIMESTAMP, to: C_RULEPACK, rel: shapes}
+  - {from: DEC_VALID_TIMESTAMP, to: C_SILVER_CONTRACT, rel: shapes}
+  - {from: DEC_VALID_TIMESTAMP, to: CFG_PACK_UTIL, rel: shapes}
+  - {from: DEC_SCHEMA_FLAG_BRONZE_UNION, to: C_SILVER_CONTRACT, rel: shapes}
+  - {from: DEC_MASK_PACK_VOCABULARY, to: C_MASKING, rel: shapes}

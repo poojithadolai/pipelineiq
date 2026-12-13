@@ -24,6 +24,10 @@ MASKED_PREFIX = "_masked__"
 RULE_SEMANTICS: dict[str, str] = {
     "not_null": "fires when the canonical value of `field` is null (an empty or whitespace-only text is null; a value "
                 "that could not be cast or parsed is null).",
+    "valid_timestamp": "fires when the canonical value of `field` is null (missing or unparseable, as not_null) OR lies "
+                       "strictly after the record's load time: the Bronze lineage column `load_ts` of the same input "
+                       "row, text '%Y-%m-%d %H:%M:%S' in UTC (a value cannot be observed after it was received). A date "
+                       "compares as midnight UTC of that date.",
     "range": "fires when the canonical value of `field` is not null and is below `min` or above `max` (both bounds are "
              "inclusive: a value equal to a bound is valid). A null value never fires a range rule. The rule sees the "
              "value AFTER trimming, casting, unit conversion and timestamp handling.",

@@ -38,8 +38,11 @@ def test_utilities_pack_covers_codes_rules_and_gold() -> None:
     assert by_action[Action.QUARANTINE] == QUARANTINE_CODES
     assert by_action[Action.FLAG] == FLAG_CODES
     assert {r.type for r in pack.rules} == {
-        "not_null", "range", "duplicate", "reference", "validity_window", "monotonic_non_decreasing",
+        "not_null", "valid_timestamp", "range", "duplicate", "reference", "validity_window",
+        "monotonic_non_decreasing",
     }
+    # Every BAD_TIMESTAMP rule also rejects a timestamp later than the record's load time, not only a missing one.
+    assert {r.type for r in pack.rules if r.reason_code == "BAD_TIMESTAMP"} == {"valid_timestamp"}
     ranges = {r.id: r for r in pack.rules if r.type == "range"}
     assert ranges["energy_max_per_interval"].max == 25.0
     assert (ranges["voltage_range"].min, ranges["voltage_range"].max) == (180.0, 280.0)
@@ -64,6 +67,7 @@ def test_rules_never_name_physical_source_columns() -> None:
         (lambda r: r["rules"][0].update(field="ghost_field"), "unknown field"),
         (lambda r: r["rules"][2].update(ref_entity="ghost"), "unknown entity"),
         (lambda r: r["rules"][1].pop("min"), "min and/or max"),
+        (lambda r: r["rules"][0].update(type="valid_timestamp"), "valid_timestamp field must be date or timestamp"),
         (lambda r: r["rules"][1].update(extra_key=1), "extra_key"),
         (lambda r: r["rules"].append(dict(r["rules"][0])), "duplicate rule ids"),
         (lambda r: r["entities"]["subscriber"]["fields"]["plan"].update(role="mystery"), "role"),

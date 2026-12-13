@@ -46,7 +46,8 @@ meaningless, for example no unit conversion in the plan):
    assert that it is absent from silver just because its date is null or unparseable). The sources with a shift are
    checked separately from the ones without.
 8. Flags: `flags` is a sorted list of distinct FLAG codes of the plan; apply each condition of
-   `plan["sources"][i]["flags"]` literally (SOURCE_NAME_MAPPED: the value was read from an alternate column; the
+   `plan["sources"][i]["flags"]` literally (SOURCE_NAME_MAPPED: the value was read from an alternate column; include a table where the preferred AND
+   the alternate column both exist, the preferred value is null and the alternate holds the value, as Bronze does; the
    conversion flag only where a conversion was applied; the date flag only for text parsed with a non-default format;
    the masking flag only where the input `_masked__<CODE>` column is true); a flag not listed for the record's source
    never appears.
