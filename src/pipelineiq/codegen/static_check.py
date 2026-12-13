@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 
 from pipelineiq.codegen.contract import ALLOWED_IMPORTS, ENTRYPOINT, TEST_EXTRA_IMPORTS
+from pipelineiq.codegen.gold_contract import GOLD_ALLOWED_IMPORTS, GOLD_ENTRY_SIGNATURE, GOLD_ENTRYPOINT
 from pipelineiq.codegen.silver_contract import (
     SILVER_ALLOWED_IMPORTS,
     SILVER_ENTRY_SIGNATURE,
@@ -44,17 +45,22 @@ def _root(name: str) -> str:
     return name.split(".")[0]
 
 
-def check_code(source: str, *, entrypoint: bool = True, tests: bool = False, silver: bool = False) -> list[Violation]:
+def check_code(source: str, *, entrypoint: bool = True, tests: bool = False, silver: bool = False,
+               gold: bool = False) -> list[Violation]:
     """Static review. ``entrypoint`` requires the exact entry signature; ``tests`` also allows pytest.
 
     ``silver`` reviews a Silver transform or its tests: its own import list and entry point, and no file access of any
-    kind (the data arrives in the arguments).
+    kind (the data arrives in the arguments). ``gold`` reviews a Gold transform or its tests: the Silver rules, the Gold
+    import list (adds zoneinfo) and the Gold entry point.
     """
+    silver = silver or gold
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
         return [Violation(exc.lineno or 1, "syntax", f"syntax error: {exc.msg}")]
     base, extra = (SILVER_ALLOWED_IMPORTS, SILVER_TEST_EXTRA_IMPORTS) if silver else (ALLOWED_IMPORTS, TEST_EXTRA_IMPORTS)
+    if gold:
+        base = GOLD_ALLOWED_IMPORTS
     allowed = set(base) | (set(extra) if tests else set())
     path_pattern = _SILVER_PATH if silver else _ABS_PATH
     found: list[Violation] = []
@@ -107,7 +113,8 @@ def check_code(source: str, *, entrypoint: bool = True, tests: bool = False, sil
             elif _SQL_DANGER.match(node.value):
                 add(node, "sql", f"SQL statement {node.value[:30]!r} is not allowed (no file or extension access)")
     if entrypoint:
-        found += _check_silver_entrypoint(tree) if silver else _check_entrypoint(tree)
+        found += _check_gold_entrypoint(tree) if gold else _check_silver_entrypoint(tree) if silver else \
+            _check_entrypoint(tree)
     return sorted(found, key=lambda v: (v.line, v.rule))
 
 
@@ -143,3 +150,20 @@ def _check_silver_entrypoint(tree: ast.Module) -> list[Violation]:
     if good:
         return []
     return [Violation(fn.lineno, "entrypoint", f"signature must be exactly: {SILVER_ENTRY_SIGNATURE}")]
+
+
+def _check_gold_entrypoint(tree: ast.Module) -> list[Violation]:
+    funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == GOLD_ENTRYPOINT]
+    if not funcs:
+        return [Violation(1, "entrypoint", f"missing module-level {GOLD_ENTRY_SIGNATURE}")]
+    fn = funcs[0]
+    args = fn.args
+    names = [a.arg for a in args.args]
+    ann = [ast.unparse(a.annotation) if a.annotation else None for a in args.args]
+    ret = ast.unparse(fn.returns) if fn.returns else None
+    good = (names == ["inputs", "plan", "ctx"] and ann == ["dict"] * 3
+            and not (args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs or args.defaults)
+            and ret == "dict")
+    if good:
+        return []
+    return [Violation(fn.lineno, "entrypoint", f"signature must be exactly: {GOLD_ENTRY_SIGNATURE}")]

@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-13. Nodes: 128, edges: 161.
+Updated: 2026-12-13. Nodes: 140, edges: 182.
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
     L_BRONZE["Bronze"]
     L_SILVER["Silver + Quarantine"]
     L_LEDGER["Reconciliation ledger"]
-    L_GOLD["Gold"]
+    L_GOLD["Gold  daily_consumption"]
   end
   subgraph components[Platform components]
     C_SETTINGS["settings.py"]
@@ -47,7 +47,14 @@ flowchart LR
     C_SANDBOX["codegen/sandbox.py  subprocess runner"]
     C_LANDED_FACTS["codegen/landed.py  landed facts and oracle Bronze from the deterministic readers"]
     C_BRONZE_LOOP["codegen/bronze_loop.py  generate-test-heal per table"]
-    C_EVALUATOR["evaluation/evaluator.py  record-level scores vs answer key; the ONLY reader of it"]
+    C_EVALUATOR["evaluation/evaluator.py  record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval"]
+    C_GOLD_CONTRACT["codegen/gold_contract.py  Gold contract - calendar"]
+    C_GOLD_PLAN["codegen/gold_plan.py  per-output plan from the pack gold section"]
+    C_GOLD_PREPARE["codegen/gold_prepare.py  places quarantined measure records on the grid with the Silver plan"]
+    C_GOLD_GRID["codegen/gold_grid.py  platform period"]
+    C_GOLD_GATES["codegen/gold_gates.py  schema"]
+    C_GOLD_LOOP["codegen/gold_loop.py  GOLD_STAGE of the shared loop"]
+    C_GOLD["codegen/gold.py  run_gold"]
   end
   subgraph agents[Agents]
     A_SILVER_AGENTS["Silver Code Generator"]
@@ -58,6 +65,7 @@ flowchart LR
     A_REVIEWER["Reviewer  static checks + sandbox; deterministic code"]
     A_HEALER["Self-Healing agent  Healer"]
     A_REPORTER["Reporter"]
+    A_GOLD_AGENTS["Gold Code Generator"]
     A_INSIGHTS["Insights agent  charts on request"]
   end
   subgraph data_assets[Data assets]
@@ -68,6 +76,8 @@ flowchart LR
     D_BRONZE_RECON["data/lake/bronze/run_id=*/reconciliation.json"]
     D_BRONZE["data/lake/bronze/run_id=*/T##.parquet"]
     D_EVALUATION["data/lake/eval/run_id=*/evaluation.json + evaluation.md  for people only"]
+    D_GOLD["data/lake/gold/run_id=*/ output .parquet  daily_consumption"]
+    D_GOLD_RECON["data/lake/gold/run_id=*/reconciliation.json  silver vs gold totals per key"]
     D_SOURCES["4 source extracts  MDM csv"]
     D_REFERENCE["reference data  customer_master"]
     D_ANSWER_KEY["ground_truth/  answer key; agents must never see"]
@@ -215,11 +225,29 @@ flowchart LR
   C_SILVER -->|implements| L_SILVER
   CFG_EVAL_UTIL -->|configures| C_EVALUATOR
   C_EVALUATOR -->|reads| D_SILVER
+  C_EVALUATOR -->|scores| D_GOLD
   C_EVALUATOR -->|reads| D_QUARANTINE
   C_EVALUATOR -->|reads_raw_values_for_mismatc| D_BRONZE
   C_EVALUATOR -->|writes| D_EVALUATION
+  CFG_PACK_UTIL -->|gold_section_feeds| C_GOLD_PLAN
+  C_GOLD_CONTRACT -->|trusted_static_input_of| A_GOLD_AGENTS
+  C_GOLD_PLAN -->|trusted_static_input_of| A_GOLD_AGENTS
+  C_GOLD_LOOP -->|is_a_stage_of| C_SILVER_LOOP
+  C_GOLD_LOOP -->|runs| A_GOLD_AGENTS
+  C_GOLD_LOOP -->|deterministic_gates| C_GOLD_GATES
+  C_GOLD_GATES -->|uses| C_GOLD_GRID
+  C_GOLD_LOOP -->|uses_gold_mode| C_STATIC_CHECK
+  C_GOLD_LOOP -->|uses| C_SANDBOX
+  C_GOLD_LOOP -->|reuses_by_plan_fingerprint| C_CODEGEN_REGISTRY
+  C_GOLD_LOOP -->|opens_gate2_gold_generation_| T_APPROVAL
+  C_GOLD -->|runs_per_output| C_GOLD_LOOP
+  C_GOLD -->|uses| C_GOLD_PREPARE
+  C_GOLD -->|reads_only_when_reconciled| D_SILVER
+  C_GOLD -->|reads_for_gap_reasons| D_QUARANTINE
+  C_GOLD -->|writes| D_GOLD
+  C_GOLD -->|writes| D_GOLD_RECON
+  L_SILVER -->|feeds_only_when_reconciled| L_GOLD
   style L_LEDGER stroke-dasharray: 5 5
-  style L_GOLD stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
   style T_LEDGER stroke-dasharray: 5 5
@@ -248,9 +276,9 @@ Dashed boxes are pending (not built yet).
 | L_LANDING | Landing | done |  |
 | L_PROFILE | Profile | done |  |
 | L_BRONZE | Bronze | done |  |
-| L_SILVER | Silver + Quarantine | done | built and tested with a fake LLM; first real run pending |
+| L_SILVER | Silver + Quarantine | done | real run green for run_20261211T103216Z; evaluator label accuracy 1.0 after Step 7 |
 | L_LEDGER | Reconciliation ledger | pending |  |
-| L_GOLD | Gold | pending |  |
+| L_GOLD | Gold (daily_consumption | built | fake-LLM tested; first real run pending (run_gold.py) |
 
 ## Platform components
 
@@ -290,7 +318,14 @@ Dashed boxes are pending (not built yet).
 | C_SANDBOX | codegen/sandbox.py (subprocess runner) | done | src/pipelineiq/codegen/sandbox.py |
 | C_LANDED_FACTS | codegen/landed.py (landed facts and oracle Bronze from the deterministic readers) | done | src/pipelineiq/codegen/landed.py |
 | C_BRONZE_LOOP | codegen/bronze_loop.py (generate-test-heal per table) | done | src/pipelineiq/codegen/bronze_loop.py |
-| C_EVALUATOR | evaluation/evaluator.py (record-level scores vs answer key; the ONLY reader of it) | done | src/pipelineiq/evaluation/evaluator.py |
+| C_EVALUATOR | evaluation/evaluator.py (record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval | done | src/pipelineiq/evaluation/evaluator.py |
+| C_GOLD_CONTRACT | codegen/gold_contract.py (Gold contract - calendar | done | src/pipelineiq/codegen/gold_contract.py |
+| C_GOLD_PLAN | codegen/gold_plan.py (per-output plan from the pack gold section) | done | src/pipelineiq/codegen/gold_plan.py |
+| C_GOLD_PREPARE | codegen/gold_prepare.py (places quarantined measure records on the grid with the Silver plan) | done | src/pipelineiq/codegen/gold_prepare.py |
+| C_GOLD_GRID | codegen/gold_grid.py (platform period | done | src/pipelineiq/codegen/gold_grid.py |
+| C_GOLD_GATES | codegen/gold_gates.py (schema | done | src/pipelineiq/codegen/gold_gates.py |
+| C_GOLD_LOOP | codegen/gold_loop.py (GOLD_STAGE of the shared loop) | done | src/pipelineiq/codegen/gold_loop.py |
+| C_GOLD | codegen/gold.py (run_gold | done | src/pipelineiq/codegen/gold.py |
 
 ## Agents
 
@@ -304,6 +339,7 @@ Dashed boxes are pending (not built yet).
 | A_REVIEWER | Reviewer (static checks + sandbox; deterministic code | done |  |
 | A_HEALER | Self-Healing agent (Healer) | done |  |
 | A_REPORTER | Reporter | pending |  |
+| A_GOLD_AGENTS | Gold Code Generator | done | src/pipelineiq/agents/gold_agents.py |
 | A_INSIGHTS | Insights agent (charts on request) | pending |  |
 
 ## Configuration
@@ -327,6 +363,8 @@ Dashed boxes are pending (not built yet).
 | D_BRONZE_RECON | data/lake/bronze/run_id=*/reconciliation.json |  |  |
 | D_BRONZE | data/lake/bronze/run_id=*/T##.parquet |  |  |
 | D_EVALUATION | data/lake/eval/run_id=*/evaluation.json + evaluation.md (for people only) |  |  |
+| D_GOLD | data/lake/gold/run_id=*/<output>.parquet (daily_consumption |  |  |
+| D_GOLD_RECON | data/lake/gold/run_id=*/reconciliation.json (silver vs gold totals per key |  |  |
 | D_SOURCES | 4 source extracts (MDM csv |  | data/synthetic/utilities_smart_meter_v1/source_extracts/ |
 | D_REFERENCE | reference data (customer_master |  |  |
 | D_ANSWER_KEY | ground_truth/ (answer key; agents must never see) |  | data/synthetic/utilities_smart_meter_v1/ground_truth/ |
@@ -355,6 +393,7 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | S_RUN_SILVER | scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine |  |  |
 | S_RUN_EVALUATION | run_evaluation.py <run_id> | done | scripts/pipeline/run_evaluation.py |
+| S_RUN_GOLD | scripts/pipeline/run_gold.py (approved spec + green Bronze + green Silver -> Gold |  |  |
 | S_INIT_DB | scripts/ops/init_ops_db.py |  |  |
 | S_LAND_PROFILE | scripts/pipeline/run_landing_and_profile.py |  |  |
 | S_RUN_PROFILER | scripts/pipeline/run_profiler_agent.py |  |  |
@@ -389,6 +428,7 @@ Dashed boxes are pending (not built yet).
 | DEC_SCHEMA_FLAG_BRONZE_UNION | SCHEMA_MAPPED depends only on which column the value came from; Bronze holds the union of a source's columns |  |  |
 | DEC_GOLD_DECLARATIVE | Gold is declared in the rule pack (calendar |  |  |
 | DEC_MASK_PACK_VOCABULARY | NER hits made only of the pack's entity/field-name words are not personal data |  |  |
+| DEC_SHARED_STAGE_LOOP | Silver and Gold share one generate-test-heal loop parameterised by a Stage (agents |  |  |
 | DEC_MASK_CODE | Masking is deterministic code |  |  |
 | DEC_JSON_PROTOCOL | Plain JSON tool protocol |  |  |
 | DEC_IDS | Agents answer with ids (T##/C###/S###) |  |  |

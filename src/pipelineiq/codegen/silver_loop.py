@@ -1,4 +1,7 @@
-"""Generate-test-heal loop for one Silver entity (the Bronze pattern, with deterministic platform gates).
+"""Generate-test-heal loop for one Silver entity or Gold output (the Bronze pattern, with deterministic platform gates).
+
+A ``Stage`` names what differs between Silver and Gold (agents, gates, outputs, registry kind, gate prefix); the loop
+is shared.
 
 generate code -> generate tests (blind to the code) -> static check -> sandbox run (twice) -> platform gates (output
 schema, conservation, reason codes, flags, determinism) -> generated tests -> mutation check of the tests -> on failure
@@ -49,6 +52,8 @@ class EntityResult:
     quarantine_path: Path | None = None
     diagnosis: str = ""
     approval_id: int | None = None
+    outputs: dict[str, Path] = field(default_factory=dict)  # output name -> written file (every stage)
+    output_rows: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -60,6 +65,7 @@ class SilverContext:
     ops: Any
     registry: Registry
     on_step: Callable[[dict[str, Any]], None] | None = None
+    agent: str = AGENT
     _llm: GuardedLLM | None = field(default=None, repr=False)
 
     def llm(self) -> GuardedLLM:
@@ -79,8 +85,11 @@ class SilverContext:
     def quarantine_dir(self) -> Path:
         return self.settings.storage_root / "quarantine" / f"run_id={self.run_id}"
 
+    def layer_dir(self, layer: str) -> Path:
+        return self.settings.storage_root / layer / f"run_id={self.run_id}"
+
     def log(self, action: str, detail: dict[str, Any], outcome: str) -> None:
-        self.ops.log_agent_action(self.dsn, self.run_id, AGENT, action, detail, outcome)
+        self.ops.log_agent_action(self.dsn, self.run_id, self.agent, action, detail, outcome)
 
 
 def evaluate(code: str, tests: str, bundle: Path, plan: Mapping[str, Any], inputs: Mapping[str, pa.Table]) -> str:
@@ -120,7 +129,7 @@ def tests_miss_a_dropped_record(tests: str, bundle: Path, work: Path) -> str:
 
 
 _FAILED_TEST = re.compile(r"^FAILED \S+?::(\w+)(?: - (.*))?$", re.MULTILINE)
-_TEST_LOCATION = re.compile(r"^(test_silver\.py:\d+): in (\w+)\n(.*)$", re.MULTILINE)
+_TEST_LOCATION = re.compile(r"^(test_\w+\.py:\d+): in (\w+)\n(.*)$", re.MULTILINE)
 
 
 def failure_signature(diagnosis: str) -> str | None:
@@ -150,13 +159,13 @@ def summary_line(diagnosis: str, limit: int = 160) -> str:
     return f"{lines[0].rstrip(':') if lines else ''}: {detail}"[:limit] if detail else (lines[0] if lines else "")[:limit]
 
 
-def close_stale_gate(ctx: SilverContext, entity: str) -> None:
-    """The entity passed: a pending SILVER_<entity> request from an earlier attempt of this run no longer applies.
+def close_stale_gate(ctx: SilverContext, entity: str, prefix: str = "SILVER") -> None:
+    """The entity passed: a pending <prefix>_<entity> request from an earlier attempt of this run no longer applies.
 
     It is withdrawn (removed while still pending, like a decision that no longer needs a human) and the closure,
     with the request id and summary, is recorded in agent_action_log.
     """
-    decision_id = f"SILVER_{entity}"
+    decision_id = f"{prefix}_{entity}"
     stale = [r for r in ctx.ops.list_approval_requests(ctx.dsn, run_id=ctx.run_id, status="pending")
              if r["decision_id"] == decision_id]
     for request in stale:
@@ -165,36 +174,62 @@ def close_stale_gate(ctx: SilverContext, entity: str) -> None:
                                           "summary": request["summary"][:300]}, "ok")
 
 
-def _fail(ctx: SilverContext, res: EntityResult, reason: str, diagnosis: str) -> EntityResult:
+@dataclass(frozen=True)
+class Stage:
+    """What differs between the Silver and the Gold loop."""
+
+    name: str  # silver | gold: registry kind, log action prefix
+    gate_prefix: str  # approval decision id prefix
+    code_agent: type
+    test_agent: type
+    healer_agent: type
+    contract_version: str
+    outputs: tuple[str, ...]  # output names = layer folders; files are <layer>/run_id=<id>/<entity>.parquet
+    fingerprint: Callable[[Mapping[str, Any]], str]
+    evaluate: Callable[[str, str, Path, Mapping[str, Any], Mapping[str, pa.Table]], str]
+    weak_tests: Callable[[str, Path, Path], str]
+    bundle_refs: bool = True  # Silver bundles carry refs; Gold has only inputs
+
+
+SILVER_STAGE = Stage("silver", "SILVER", SilverCodeGeneratorAgent, SilverTestGeneratorAgent, SilverHealerAgent,
+                     SILVER_CONTRACT_VERSION, ("silver", "quarantine"), plan_fingerprint, evaluate,
+                     tests_miss_a_dropped_record)
+
+
+def _fail(ctx: SilverContext, res: EntityResult, reason: str, diagnosis: str, stage: Stage = SILVER_STAGE) -> EntityResult:
     res.status, res.diagnosis = "failed", diagnosis
     res.approval_id = ctx.ops.create_approval_request(
-        ctx.dsn, ctx.run_id, f"SILVER_{res.entity}",
-        f"silver_generation_failed: {res.entity} ({reason}; {summary_line(diagnosis)})",
+        ctx.dsn, ctx.run_id, f"{stage.gate_prefix}_{res.entity}",
+        f"{stage.name}_generation_failed: {res.entity} ({reason}; {summary_line(diagnosis)})",
         [diagnosis[-1500:]],
-        {"kind": "silver_generation_failed", "entity": res.entity, "heal_attempts": res.attempts,
+        {"kind": f"{stage.name}_generation_failed", "entity": res.entity, "heal_attempts": res.attempts,
          "version": res.version},
         ["retry generation after the diagnosis is reviewed", "review the generated tests (a test may be wrong)",
          "provide a hand-written transform", "skip this entity"])
-    ctx.log("silver_generation_failed", {"entity": res.entity, "reason": reason, "attempts": res.attempts,
-                                         "approval_id": res.approval_id}, "failed")
+    ctx.log(f"{stage.name}_generation_failed", {"entity": res.entity, "reason": reason, "attempts": res.attempts,
+                                                "approval_id": res.approval_id}, "failed")
     return res
 
 
 def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str, pa.Table],
-               refs: Mapping[str, pa.Table]) -> EntityResult:
-    """Produce silver and quarantine of one entity through the generate-test-heal loop (or the registry)."""
-    entity = plan["entity"]
+               refs: Mapping[str, pa.Table], stage: Stage = SILVER_STAGE) -> EntityResult:
+    """Produce the outputs of one entity (Silver) or one output (Gold) through generate-test-heal (or the registry)."""
+    entity = plan.get("entity") or plan["name"]
     res = EntityResult(entity, "failed", input_rows=sum(t.num_rows for t in inputs.values()))
     tally = _Tally()
-    fp = plan_fingerprint(plan)
-    llm_context = {"plan": plan, "profile": ctx.profile}
+    fp = stage.fingerprint(plan)
+    llm_context = {"plan": plan, "profile": ctx.profile, "inputs": inputs}
     run_ctx = {"run_id": ctx.run_id}
-    final = {"silver": ctx.silver_dir / f"{entity}.parquet", "quarantine": ctx.quarantine_dir / f"{entity}.parquet"}
+    final = {name: ctx.layer_dir(name) / f"{entity}.parquet" for name in stage.outputs}
     for path in final.values():  # never leave a previous run's output behind
         path.unlink(missing_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="pipelineiq_silver_") as tmp:
+    def register(code: str, tests: str, attempt: int, parent: int | None) -> Version:
+        return ctx.registry.add(fp, code, tests, attempt=attempt, parent=parent, table_id=entity, kind=stage.name,
+                                contract=stage.contract_version)
+
+    with tempfile.TemporaryDirectory(prefix=f"pipelineiq_{stage.name}_") as tmp:
         work = Path(tmp)
         bundle = sandbox.write_bundle(work / "bundle", dict(inputs), dict(refs), dict(plan), run_ctx)
         version: Version | None = ctx.registry.approved(fp)
@@ -209,23 +244,20 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
                 code, tests = version.code, version.tests
                 ctx.log("registry_reuse", {"entity": entity, "fingerprint": fp, "version": version.number}, "ok")
             else:
-                code = _agent_run(ctx, SilverCodeGeneratorAgent, llm_context, tally).code
+                code = _agent_run(ctx, stage.code_agent, llm_context, tally).code
                 ctx.log("generate_code", {"entity": entity, "fingerprint": fp}, "ok")
-                tests = _agent_run(ctx, SilverTestGeneratorAgent, llm_context, tally).tests
+                tests = _agent_run(ctx, stage.test_agent, llm_context, tally).tests
                 ctx.log("generate_tests", {"entity": entity}, "ok")
-                version = ctx.registry.add(fp, code, tests, attempt=0, parent=None, table_id=entity, kind="silver",
-                                           contract=SILVER_CONTRACT_VERSION)
+                version = register(code, tests, 0, None)
             while True:
-                diagnosis = evaluate(code, tests, bundle, plan, inputs)
+                diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
                 while diagnosis and res.attempts < MAX_HEAL:
                     res.attempts += 1
                     ctx.log("heal", {"entity": entity, "attempt": res.attempts, "diagnosis": diagnosis[:500]}, "retry")
-                    code = _agent_run(ctx, SilverHealerAgent, {**llm_context, "code": code, "diagnosis": diagnosis,
+                    code = _agent_run(ctx, stage.healer_agent, {**llm_context, "code": code, "diagnosis": diagnosis,
                                                                 "attempt": res.attempts}, tally).code
-                    version = ctx.registry.add(fp, code, tests, attempt=res.attempts, parent=version.number if version
-                                               else None, table_id=entity, kind="silver",
-                                               contract=SILVER_CONTRACT_VERSION)
-                    diagnosis = evaluate(code, tests, bundle, plan, inputs)
+                    version = register(code, tests, res.attempts, version.number if version else None)
+                    diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
                     signatures.append(failure_signature(diagnosis))
                     if not retested and signatures[-1] and signatures[-2:] == [signatures[-1]] * 2:
                         # different code, same failing assertion twice: suspect the test, not the code
@@ -235,15 +267,13 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
                         feedback = ("The same test failed with the same assertion against two different versions of "
                                     "the transform. Re-check that test against the contract and the plan (it may "
                                     f"expect something the contract does not say). Failure:\n{diagnosis[:2000]}")
-                        tests = _agent_run(ctx, SilverTestGeneratorAgent, {**llm_context, "feedback": feedback},
-                                           tally).tests
-                        version = ctx.registry.add(fp, code, tests, attempt=res.attempts, parent=version.number,
-                                                   table_id=entity, kind="silver", contract=SILVER_CONTRACT_VERSION)
+                        tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": feedback}, tally).tests
+                        version = register(code, tests, res.attempts, version.number)
                         fresh = True  # new tests: the mutation check applies to them
-                        diagnosis = evaluate(code, tests, bundle, plan, inputs)
+                        diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
                         ctx.log("tests_regenerated", {"entity": entity, "attempt": res.attempts,
                                                       "passed": not diagnosis}, "ok" if not diagnosis else "retry")
-                weak = "" if diagnosis or not fresh else tests_miss_a_dropped_record(tests, bundle, work)
+                weak = "" if diagnosis or not fresh else stage.weak_tests(tests, bundle, work)
                 if not weak:
                     break
                 ctx.log("tests_too_weak", {"entity": entity, "regeneration": regenerations + 1}, "retry")
@@ -251,30 +281,30 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
                     diagnosis = weak
                     res.tokens, res.llm_calls = tally.tokens, tally.calls
                     ctx.registry.set_status(version, "failed")
-                    return _fail(ctx, res, "generated tests are too weak", weak)
+                    return _fail(ctx, res, "generated tests are too weak", weak, stage)
                 regenerations += 1
-                tests = _agent_run(ctx, SilverTestGeneratorAgent, {**llm_context, "feedback": weak}, tally).tests
-                version = ctx.registry.add(fp, code, tests, attempt=res.attempts, parent=version.number,
-                                           table_id=entity, kind="silver", contract=SILVER_CONTRACT_VERSION)
+                tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": weak}, tally).tests
+                version = register(code, tests, res.attempts, version.number)
         except AgentOutputError as exc:
             res.tokens, res.llm_calls = tally.tokens, tally.calls
-            return _fail(ctx, res, "an agent could not produce valid output", str(exc))
+            return _fail(ctx, res, "an agent could not produce valid output", str(exc), stage)
 
         res.tokens, res.llm_calls = tally.tokens, tally.calls
         res.version = version.number if version else None
         if diagnosis:
             if version is not None:
                 ctx.registry.set_status(version, "failed")
-            return _fail(ctx, res, f"still failing after {res.attempts} heal attempts", diagnosis)
+            return _fail(ctx, res, f"still failing after {res.attempts} heal attempts", diagnosis, stage)
         ctx.registry.set_status(version, "tests_passed")
         for name, path in final.items():
             shutil.copyfile(bundle / f"{name}.parquet", path)
-        res.silver_path, res.quarantine_path = final["silver"], final["quarantine"]
-        res.silver_rows = pq.read_metadata(final["silver"]).num_rows
-        res.quarantine_rows = pq.read_metadata(final["quarantine"]).num_rows
+            res.outputs[name] = path
+            res.output_rows[name] = pq.read_metadata(path).num_rows
+        res.silver_path, res.quarantine_path = final.get("silver"), final.get("quarantine")
+        res.silver_rows, res.quarantine_rows = res.output_rows.get("silver", 0), res.output_rows.get("quarantine", 0)
         res.status = "reused" if reused and res.attempts == 0 and not retested else "passed"
-        close_stale_gate(ctx, entity)
-        ctx.log("silver_written", {"entity": entity, "silver_rows": res.silver_rows,
-                                   "quarantine_rows": res.quarantine_rows, "version": res.version,
-                                   "attempts": res.attempts, "llm_calls": res.llm_calls}, "ok")
+        close_stale_gate(ctx, entity, stage.gate_prefix)
+        ctx.log(f"{stage.name}_written", {"entity": entity, **{f"{k}_rows": v for k, v in res.output_rows.items()},
+                                          "version": res.version, "attempts": res.attempts,
+                                          "llm_calls": res.llm_calls}, "ok")
     return res

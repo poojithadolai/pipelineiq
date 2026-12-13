@@ -15,9 +15,9 @@ nodes:
   - {id: L_LANDING, type: layer, name: Landing, status: done}
   - {id: L_PROFILE, type: layer, name: Profile, status: done}
   - {id: L_BRONZE, type: layer, name: Bronze, status: done}
-  - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: done, note: built and tested with a fake LLM; first real run pending}
+  - {id: L_SILVER, type: layer, name: Silver + Quarantine, status: done, note: real run green for run_20261211T103216Z; evaluator label accuracy 1.0 after Step 7}
   - {id: L_LEDGER, type: layer, name: Reconciliation ledger, status: pending}
-  - {id: L_GOLD, type: layer, name: Gold, status: pending}
+  - {id: L_GOLD, type: layer, name: Gold (daily_consumption, daily_charge, gap_report), status: built, note: fake-LLM tested; first real run pending (run_gold.py)}
   # --- platform components (src/pipelineiq)
   - {id: C_SETTINGS, type: component, name: settings.py, path: src/pipelineiq/settings.py, status: done}
   - {id: C_CREDENTIALS, type: component, name: credentials.py (Vault loader), path: src/pipelineiq/credentials.py, status: done}
@@ -64,9 +64,9 @@ nodes:
   - {id: D_GENERATED, type: data_asset, name: data/lake/generated/<fingerprint>/v<N>/ (code.py tests.py meta.json)}
   - {id: D_BRONZE_RECON, type: data_asset, name: data/lake/bronze/run_id=*/reconciliation.json}
   - {id: D_BRONZE, type: data_asset, name: data/lake/bronze/run_id=*/T##.parquet}
-  - {id: C_EVALUATOR, type: component, name: evaluation/evaluator.py (record-level scores vs answer key; the ONLY reader of it), path: src/pipelineiq/evaluation/evaluator.py, status: done}
+  - {id: C_EVALUATOR, type: component, name: evaluation/evaluator.py (record-level scores vs answer key; Gold daily value/charge rolled up to the key grain and gap report per interval, mismatches with inputs; the ONLY reader of it), path: src/pipelineiq/evaluation/evaluator.py, status: done}
   - {id: S_RUN_EVALUATION, type: script, name: run_evaluation.py <run_id>, path: scripts/pipeline/run_evaluation.py, status: done}
-  - {id: CFG_EVAL_UTIL, type: config, name: evaluation config (answer-key file and column names, entity map, tolerance), path: config/evaluation/utilities_smart_meter_v1.yaml}
+  - {id: CFG_EVAL_UTIL, type: config, name: evaluation config (answer-key file and column names, entity map, tolerances, gold roll-up and gap reason map), path: config/evaluation/utilities_smart_meter_v1.yaml}
   - {id: D_EVALUATION, type: data_asset, name: data/lake/eval/run_id=*/evaluation.json + evaluation.md (for people only)}
   - {id: INV_ANSWER_KEY_EVALUATOR_ONLY, type: principle, name: The answer key is read only by the evaluator; nothing else in src/ or scripts/ mentions it; no generation module imports pipelineiq.evaluation (tests/test_evaluator.py)}
   - {id: P_NO_OVERFITTING, type: principle, name: Evaluator findings are fixed only at a general level (pack rule definition, contract, planner/profiler, test instructions, masking); never record ids, values or dataset-only rules}
@@ -82,6 +82,18 @@ nodes:
   - {id: A_REVIEWER, type: agent, name: Reviewer (static checks + sandbox; deterministic code, not an LLM), status: done}
   - {id: A_HEALER, type: agent, name: Self-Healing agent (Healer), definition: src/pipelineiq/agents/definitions/healer.md, status: done}
   - {id: A_REPORTER, type: agent, name: Reporter, status: pending}
+  - {id: C_GOLD_CONTRACT, type: component, name: codegen/gold_contract.py (Gold contract - calendar, grid, kinds), path: src/pipelineiq/codegen/gold_contract.py, status: done}
+  - {id: C_GOLD_PLAN, type: component, name: codegen/gold_plan.py (per-output plan from the pack gold section), path: src/pipelineiq/codegen/gold_plan.py, status: done}
+  - {id: C_GOLD_PREPARE, type: component, name: codegen/gold_prepare.py (places quarantined measure records on the grid with the Silver plan), path: src/pipelineiq/codegen/gold_prepare.py, status: done}
+  - {id: C_GOLD_GRID, type: component, name: codegen/gold_grid.py (platform period, slots, expected and present per key), path: src/pipelineiq/codegen/gold_grid.py, status: done}
+  - {id: C_GOLD_GATES, type: component, name: codegen/gold_gates.py (schema, grid rows and counts, energy conservation, charge invariants, gap rows and reasons, determinism), path: src/pipelineiq/codegen/gold_gates.py, status: done}
+  - {id: C_GOLD_LOOP, type: component, name: codegen/gold_loop.py (GOLD_STAGE of the shared loop), path: src/pipelineiq/codegen/gold_loop.py, status: done}
+  - {id: C_GOLD, type: component, name: codegen/gold.py (run_gold, require_green_silver, reconcile_gold), path: src/pipelineiq/codegen/gold.py, status: done}
+  - {id: A_GOLD_AGENTS, type: agent, name: Gold Code Generator, Test Generator (property-based) and Healer, path: src/pipelineiq/agents/gold_agents.py, definition: src/pipelineiq/agents/definitions/gold_code_generator.md, status: done}
+  - {id: S_RUN_GOLD, type: script, name: scripts/pipeline/run_gold.py (approved spec + green Bronze + green Silver -> Gold, reconciliation)}
+  - {id: D_GOLD, type: data_asset, name: data/lake/gold/run_id=*/<output>.parquet (daily_consumption, daily_charge, gap_report)}
+  - {id: D_GOLD_RECON, type: data_asset, name: data/lake/gold/run_id=*/reconciliation.json (silver vs gold totals per key, grid identity, completeness, gaps by reason)}
+  - {id: DEC_SHARED_STAGE_LOOP, type: decision, name: Silver and Gold share one generate-test-heal loop parameterised by a Stage (agents, gates, outputs, registry kind, gate prefix)}
   - {id: A_INSIGHTS, type: agent, name: Insights agent (charts on request), status: pending}
   # --- config
   - {id: CFG_PACK_UTIL, type: config, name: rulepacks/utilities_smart_meter, path: rulepacks/utilities_smart_meter/, files: rule_pack.yaml domain_brief.md pii_policy.yaml}
@@ -293,6 +305,7 @@ edges:
   - {from: S_RUN_EVALUATION, to: C_EVALUATOR, rel: runs}
   - {from: CFG_EVAL_UTIL, to: C_EVALUATOR, rel: configures}
   - {from: C_EVALUATOR, to: D_SILVER, rel: reads}
+  - {from: C_EVALUATOR, to: D_GOLD, rel: scores}
   - {from: C_EVALUATOR, to: D_QUARANTINE, rel: reads}
   - {from: C_EVALUATOR, to: D_BRONZE, rel: reads_raw_values_for_mismatches}
   - {from: C_EVALUATOR, to: D_EVALUATION, rel: writes}
@@ -305,3 +318,23 @@ edges:
   - {from: DEC_MASK_PACK_VOCABULARY, to: C_MASKING, rel: shapes}
   - {from: DEC_GOLD_DECLARATIVE, to: CFG_PACK_UTIL, rel: shapes}
   - {from: DEC_GOLD_DECLARATIVE, to: C_RULEPACK, rel: validated_by}
+  - {from: CFG_PACK_UTIL, to: C_GOLD_PLAN, rel: gold_section_feeds}
+  - {from: C_GOLD_CONTRACT, to: A_GOLD_AGENTS, rel: trusted_static_input_of}
+  - {from: C_GOLD_PLAN, to: A_GOLD_AGENTS, rel: trusted_static_input_of}
+  - {from: C_GOLD_LOOP, to: C_SILVER_LOOP, rel: is_a_stage_of}
+  - {from: C_GOLD_LOOP, to: A_GOLD_AGENTS, rel: runs}
+  - {from: C_GOLD_LOOP, to: C_GOLD_GATES, rel: deterministic_gates}
+  - {from: C_GOLD_GATES, to: C_GOLD_GRID, rel: uses}
+  - {from: C_GOLD_LOOP, to: C_STATIC_CHECK, rel: uses_gold_mode}
+  - {from: C_GOLD_LOOP, to: C_SANDBOX, rel: uses}
+  - {from: C_GOLD_LOOP, to: C_CODEGEN_REGISTRY, rel: reuses_by_plan_fingerprint}
+  - {from: C_GOLD_LOOP, to: T_APPROVAL, rel: opens_gate2_gold_generation_failed}
+  - {from: C_GOLD, to: C_GOLD_LOOP, rel: runs_per_output}
+  - {from: C_GOLD, to: C_GOLD_PREPARE, rel: uses}
+  - {from: C_GOLD, to: D_SILVER, rel: reads_only_when_reconciled}
+  - {from: C_GOLD, to: D_QUARANTINE, rel: reads_for_gap_reasons}
+  - {from: C_GOLD, to: D_GOLD, rel: writes}
+  - {from: C_GOLD, to: D_GOLD_RECON, rel: writes}
+  - {from: S_RUN_GOLD, to: C_GOLD, rel: runs}
+  - {from: L_SILVER, to: L_GOLD, rel: feeds_only_when_reconciled}
+  - {from: DEC_SHARED_STAGE_LOOP, to: C_SILVER_LOOP, rel: shapes}

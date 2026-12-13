@@ -19,7 +19,7 @@
 | 5 | Generate-test-heal loop: Code Generator, Test Generator, Reviewer, sandbox, Self-Healing; Bronze first | Built (5a infrastructure, 5b Bronze orchestration + reconciliation); 264 passed, 1 skipped with a fake LLM. First real run pending (user runs `run_bronze.py`) | |
 | 6 | Silver + quarantine (generate-test-heal per entity), plus backlog fixes | Built (6a policy and flag semantics, 6b Silver infrastructure, 6c Silver loop and reconciliation, 6d date handling and loop hardening); 345 passed, 1 skipped with a fake LLM. Real runs: customer, meter_event, manual_read passed; meter_registry and tariff failed 3 heals (root cause fixed in 6d); re-run pending | |
 | 7 | Evaluator vs answer key (record level) + diagnosis of the remaining differences | Built; general fixes in pack, contract, masking; 3 entities to regenerate (user runs `run_silver.py`) | `run_20261211T103216Z`: label accuracy 0.999897 (2 of 19,451), values 100%, timestamps 100%, 0 PII leaks |
-| 8 | Gold: daily consumption, daily charge, gap report (declared in the pack, generate-test-heal, evaluator extension) | In progress: 8a definitions done | |
+| 8 | Gold: daily consumption, daily charge, gap report (declared in the pack, generate-test-heal, evaluator extension) | Built: 8a definitions, 8b Gold loop and run_gold.py (fake LLM); 8c evaluator extension | first real run pending (user runs `run_gold.py`) |
 | 9 | Ledger, Airflow DAG, Streamlit UI, second rule pack proof | Pending | |
 
 ## Architecture in one paragraph
@@ -125,6 +125,58 @@ Landing copies source files untouched with sha256 and registers them. A determin
   times rate plus standing charge"), apportioned per expected slot; METER_REPLACED and TAMPER explain no gap; a slot is
   explained when it overlaps [outage start, next restore) and an outage with no restore lasts to the period end;
   charges are not rounded (float64; rounding is presentation).
+
+## Step 8b: Gold loop (generate-test-heal, blind property tests)
+- Shared loop: `silver_loop.run_entity(..., stage)`; `Stage` names agents, gates, outputs, registry kind and gate prefix.
+  `SILVER_STAGE` keeps Silver unchanged; `gold_loop.GOLD_STAGE` = Gold agents, `check_code(gold=True)` (Silver rules +
+  zoneinfo, entry `transform_gold(inputs, plan, ctx) -> {"gold": table}`), sandbox `_runner_gold.py`, Gold gates,
+  generated tests, mutation check (tests must fail when a gold row is dropped). Max 3 heals, the Healer never edits
+  tests, same failure twice regenerates the tests once, failure opens `GOLD_<output>` (gold_generation_failed), a pass
+  withdraws a stale one, the registry reuses by `gold_fingerprint(plan)` (zero LLM calls on a second run).
+- Contract (`gold_contract.py`) and plan (`gold_plan.py`, from the pack only): inputs are THIS run's validated silver
+  tables (Arrow types listed) and, for the gap report, `<measure>__quarantine` = quarantined measure records placed on
+  the grid by the platform (`gold_prepare.py` re-derives key and timestamp from raw_values with the Silver plan's own
+  read_from/trim/strptime/shift; 801 of 812 placed on the real run, the 11 unplaceable are future/garbage timestamps).
+- Agents: Code Generator (contract + plan + `list_inputs`/`get_input_sample`, observations masked), Test Generator (no
+  tools, property tests: grid, energy conservation, independent charge re-check on a deterministic sample including
+  tariff-change and incomplete days, gap reasons, completeness, determinism), Healer (code + diagnosis only).
+- Platform gates (`gold_gates.py` with `gold_grid.py`): exact schema; daily kinds: rows exactly one per (key, day) with
+  expected slots and the grid's expected/present counts; daily_measure: energy conservation per key against silver;
+  daily_charge: total = energy + fixed, labels sorted/aligned and adding up to the total, priced <= present,
+  is_complete consistent; gap_report: rows exactly expected minus present, day of slot, reason vocabulary, quarantined
+  reasons consistent with the placed quarantine keys and the pack precedence; determinism on two runs.
+- `run_gold.py` requires the approved spec, green Bronze AND green Silver of THIS run (files must still match the
+  Silver reconciliation), never an older run. Writes `gold/run_id=<id>/<output>.parquet` and `reconciliation.json`
+  (period, silver total and on-grid total, rows outside the grid, expected = present + missing, per output days
+  complete/incomplete, charge totals by label, gaps by reason, per key silver vs gold totals and missing counts).
+- Dry check (not an output; scratch folder, reference sample code from the tests, no LLM): on the real Silver the
+  platform gates and the reference property tests pass for all three outputs: 203 meter-days, 9,600 expected = 8,900
+  present + 700 missing slots, 0 silver rows outside the grid.
+- Token estimate for the first real run (3 outputs): ~25k per output without heals (code ~12k incl. sample-tool steps,
+  tests ~12k), ~15k per heal, ~12k per test regeneration: ~75k best case, ~120-170k with one or two heals each.
+
+## Step 8c: Gold evaluation (evaluator extension)
+- Still the only reader of the answer key; names live in the `gold:`, `gap_columns` and `gap_reason_map` keys of
+  `config/evaluation/<dataset>.yaml`. Runs only when `data/lake/gold/run_id=<id>/` exists; otherwise says so.
+- Daily values/charges: the key's grain is group x day (customer-day), ours key x day (meter-day). Our rows roll up to
+  the group through a Silver entity (`group_by`). Per key row: value within `value_tolerance`, charge within
+  `money_tolerance` (0.005, the key's charges are pennies), interval counts, label (tariff code) among ours; exact
+  match counts and max absolute difference. Each mismatch shows its inputs: silver interval count and sum per key that
+  day, our gap reasons that day, our charge rows, assignment rows of the group and the rate rows they name.
+- Gap report per (key, interval): slot precision/recall, reason accuracy after mapping ours to the key's causes
+  (`QUARANTINED:<code>` -> `<code>`, EXPLAINED_BY_EVENT -> GAP_EXPLAINED, UNEXPLAINED -> GAP_UNEXPLAINED), per cause
+  counts and a cross-tab. Each mismatch shows silver that day, quarantined records of that key (same reason first,
+  raw values) and events that day.
+- Expected difference to confirm on the first real run (from the dry check, not from the key): 13 BAD_TIMESTAMP gaps
+  are UNEXPLAINED in ours (11 records cannot be placed on the grid, 2 are future-dated, outside it).
+
+## How to run Step 8 (WSL, from `~/pipelineiq`)
+1. `sudo service postgresql start`; Terminal 1: Vault dev server (runbook); Terminal 2: `source scripts/env.sh`, then
+   `scripts/vault/seed_llm_secret.sh`.
+2. `python scripts/pipeline/run_gold.py run_20261211T103216Z` (real LLM for outputs not in the registry). Run it again:
+   zero LLM calls, same Gold.
+3. `python scripts/pipeline/run_evaluation.py run_20261211T103216Z` (adds the Gold comparison when Gold exists).
+4. If an output fails 3 heals: `python scripts/pipeline/approvals.py list --status pending` shows `GOLD_<output>`.
 
 ## How to run Step 6 (WSL, from `~/pipelineiq`)
 1. `sudo service postgresql start`; Terminal 1: Vault dev server as in the runbook; Terminal 2: `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh`.

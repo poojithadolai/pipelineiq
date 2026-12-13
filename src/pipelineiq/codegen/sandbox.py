@@ -26,6 +26,7 @@ MEMORY_BYTES = 8 * 1024**3
 MAX_FILE_BYTES = 1024**3
 RUNNER = Path(__file__).with_name("_runner.py")
 SILVER_RUNNER = Path(__file__).with_name("_runner_silver.py")
+GOLD_RUNNER = Path(__file__).with_name("_runner_gold.py")
 CONFTEST = '''
 import json
 
@@ -210,7 +211,8 @@ def write_bundle(bundle: Path, inputs: dict[str, Any], refs: dict[str, Any], pla
     return bundle
 
 
-def run_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+def run_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEOUT_SECONDS,
+                  runner: Path = SILVER_RUNNER, outputs: tuple[str, ...] = OUTPUT_NAMES) -> SandboxResult:
     """Run ``transform_silver`` on ``bundle`` and copy its output into the bundle.
 
     ``out_prefix`` is the file-name suffix: "" gives ``silver.parquet`` and ``quarantine.parquet``, "_rerun" gives
@@ -219,10 +221,10 @@ def run_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEO
     with tempfile.TemporaryDirectory(prefix="pipelineiq_sbx_") as tmp:
         work = Path(tmp)
         (work / "code.py").write_text(code, encoding="utf-8")
-        result = run_sandboxed([str(SILVER_RUNNER), "code.py", str(bundle), str(work / "out")], work, timeout)
+        result = run_sandboxed([str(runner), "code.py", str(bundle), str(work / "out")], work, timeout)
         if not result.ok:
             return result
-        for name in OUTPUT_NAMES:
+        for name in outputs:
             produced = work / "out" / f"{name}.parquet"
             if not produced.is_file():
                 return SandboxResult(1, result.stdout, f"transform produced no {name} output", False)
@@ -230,12 +232,65 @@ def run_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEO
         return result
 
 
-def run_silver_tests(tests: str, bundle: Path, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+def run_silver_tests(tests: str, bundle: Path, timeout: int = TIMEOUT_SECONDS, conftest: str = SILVER_CONFTEST,
+                     test_file: str = "test_silver.py") -> SandboxResult:
     """Run generated pytest tests against a bundle (fixtures inputs, refs, plan, ctx, silver, quarantine, *_rerun)."""
     with tempfile.TemporaryDirectory(prefix="pipelineiq_sbx_") as tmp:
         work = Path(tmp)
-        (work / "conftest.py").write_text(SILVER_CONFTEST, encoding="utf-8")
-        (work / "test_silver.py").write_text(tests, encoding="utf-8")
+        (work / "conftest.py").write_text(conftest, encoding="utf-8")
+        (work / test_file).write_text(tests, encoding="utf-8")
         return run_sandboxed(
             ["-m", "pytest", "-q", "--maxfail=3", "--no-header", "-p", "no:cacheprovider", "--tb=short",
-             f"--bundle={bundle}", "test_silver.py"], work, timeout)
+             f"--bundle={bundle}", test_file], work, timeout)
+
+
+GOLD_CONFTEST = '''
+import json
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption("--bundle", required=True)
+
+
+def _bundle(request):
+    return Path(request.config.getoption("--bundle"))
+
+
+@pytest.fixture(scope="session")
+def plan(request):
+    return json.loads((_bundle(request) / "plan.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def inputs(request, plan):
+    return {name: pq.read_table(_bundle(request) / "inputs" / (name + ".parquet")) for name in plan["inputs"]}
+
+
+@pytest.fixture(scope="session")
+def ctx(request):
+    return json.loads((_bundle(request) / "ctx.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def gold(request):
+    return pq.read_table(_bundle(request) / "gold.parquet")
+
+
+@pytest.fixture(scope="session")
+def gold_rerun(request):
+    return pq.read_table(_bundle(request) / "gold_rerun.parquet")
+'''
+
+
+def run_gold_transform(code: str, bundle: Path, out_prefix: str, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+    """Run ``transform_gold`` on ``bundle``; writes ``gold{out_prefix}.parquet`` into the bundle."""
+    return run_transform(code, bundle, out_prefix, timeout, runner=GOLD_RUNNER, outputs=("gold",))
+
+
+def run_gold_tests(tests: str, bundle: Path, timeout: int = TIMEOUT_SECONDS) -> SandboxResult:
+    """Run generated Gold tests against a bundle (fixtures inputs, plan, ctx, gold, gold_rerun)."""
+    return run_silver_tests(tests, bundle, timeout, conftest=GOLD_CONFTEST, test_file="test_gold.py")
