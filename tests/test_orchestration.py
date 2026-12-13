@@ -1,5 +1,6 @@
 """Step 9: the Airflow DAG (structure), the approval gate logic and the stage runner."""
 
+import ast
 import importlib.util
 from pathlib import Path
 
@@ -21,12 +22,16 @@ PRODUCTION_ORDER = ["landing_and_profile", "profiler_agent", "planner", "approva
                     "run_report"]
 
 
-def load_dag(name: str):
+def load_module(name: str):
     pytest.importorskip("airflow")
     spec = importlib.util.spec_from_file_location(name, ROOT / "dags" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.dag
+    return module
+
+
+def load_dag(name: str):
+    return load_module(name).dag
 
 
 def test_production_dag_imports_with_the_stages_in_order() -> None:
@@ -111,3 +116,80 @@ def test_run_script_passes_the_run_id_streams_output_and_fails_on_nonzero(tmp_pa
 
 def test_orchestration_module_is_importable_without_airflow() -> None:
     assert "airflow" not in Path(ROOT / "src" / "pipelineiq" / "orchestration.py").read_text()
+
+
+def test_no_dag_task_function_names_a_parameter_after_an_airflow_context_key() -> None:
+    """Airflow raises "The key 'run_id' in args is a part of kwargs and therefore reserved" at run time."""
+    pytest.importorskip("airflow")
+    from airflow.sdk.bases.decorator import KeywordParameters
+    from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
+
+    reserved = set(KNOWN_CONTEXT_KEYS) | {"run_id", "ti", "task_instance", "dag_run", "params", "logical_date", "ds", "dag",
+                                          "task", "conf", "context", "data_interval_start", "data_interval_end"}
+    assert {"run_id", "ti", "params"} <= reserved
+    bad = []
+    for path in sorted((ROOT / "dags").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.FunctionDef) and any(
+                    (isinstance(d, ast.Name) and d.id == "task") or (isinstance(d, ast.Attribute) and "task" in ast.dump(d))
+                    for d in node.decorator_list):
+                bad += [f"{path.name}:{node.name}({a.arg})" for a in [*node.args.args, *node.args.kwonlyargs]
+                        if a.arg in reserved]
+    assert not bad, f"reserved Airflow context names used as task parameters: {bad}"
+    # and Airflow's own check, applied to every real task callable with every context key supplied
+    for name in ("pipelineiq_dag", "pipelineiq_dev_evaluation_dag"):
+        for task_id, op in load_dag(name).task_dict.items():
+            func = getattr(op, "python_callable", None)
+            if func is not None:
+                KeywordParameters.determine(func, ("value",), {k: None for k in KNOWN_CONTEXT_KEYS})
+
+
+def test_dag_parameter_run_id_stays_and_dataset_is_optional() -> None:
+    dag = load_dag("pipelineiq_dag")
+    assert dag.params["run_id"] == "" and dag.params["dataset"] == ""
+    assert load_dag("pipelineiq_dev_evaluation_dag").params["run_id"] == ""
+
+
+def _project(tmp_path: Path, approved: bool) -> tuple[Settings, Path]:
+    scripts = tmp_path / "scripts" / "pipeline"
+    scripts.mkdir(parents=True)
+    marker = tmp_path / "llm_was_called"
+    (scripts / "agent.py").write_text(f"import sys, pathlib\npathlib.Path({str(marker)!r}).write_text(sys.argv[1])\n")
+    settings = Settings(project_root=tmp_path, storage_root=tmp_path / "lake")
+    for layer, name in (("profile", "profile.json"), ("findings", "findings.json"), ("spec", "pipeline_spec.json")):
+        folder = settings.storage_root / layer / f"run_id={RUN}"
+        folder.mkdir(parents=True)
+        (folder / name).write_text("original")
+    if approved:
+        approve_spec(settings)
+    return settings, marker
+
+
+def test_resume_with_an_approved_spec_calls_nothing_and_touches_no_file(tmp_path: Path) -> None:
+    from pipelineiq.orchestration import run_stage_unless_approved
+
+    settings, marker = _project(tmp_path, approved=True)
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in settings.storage_root.rglob("*") if p.is_file()}
+    lines: list[str] = []
+    for script in ("agent.py", "agent.py"):  # profiler agent and planner use the same entry point
+        assert run_stage_unless_approved(settings, script, RUN, emit=lines.append) == RUN
+    assert lines == [f"skipped: approved spec exists for {RUN}"] * 2
+    assert not marker.exists()
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in settings.storage_root.rglob("*") if p.is_file()}
+
+
+def test_resume_without_an_approved_spec_runs_the_stage_normally(tmp_path: Path) -> None:
+    from pipelineiq.orchestration import run_stage_unless_approved
+
+    settings, marker = _project(tmp_path, approved=False)
+    assert run_stage_unless_approved(settings, "agent.py", RUN, emit=lambda _l: None) == RUN
+    assert marker.read_text() == RUN  # the script ran with the run id
+
+
+def test_dag_profiler_and_planner_tasks_use_the_skip_rule_and_pass_the_run_id_through(tmp_path: Path, monkeypatch) -> None:
+    module = load_module("pipelineiq_dag")
+    settings, marker = _project(tmp_path, approved=True)
+    monkeypatch.setattr(module, "load_settings", lambda: settings)
+    for task_id in ("profiler_agent", "planner"):
+        assert module.dag.task_dict[task_id].python_callable(pipelineiq_run_id=RUN) == RUN
+    assert not marker.exists()

@@ -12,10 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))  # the package is not pip-installed
 
-from typing import Any
-
 from airflow.sdk.exceptions import AirflowFailException
-from airflow.sdk import DAG, Param, task
+from airflow.sdk import DAG, Param, get_current_context, task
 
 from pipelineiq.orchestration import StageFailed, run_script
 from pipelineiq.settings import load_settings
@@ -32,14 +30,14 @@ with DAG(
 ) as dag:
 
     @task
-    def evaluate_run(params: dict[str, Any] | None = None) -> str:
-        run_id = ((params or {}).get("run_id") or "").strip()
-        if not run_id:
+    def evaluate_run() -> str:
+        pipelineiq_run_id = (get_current_context()["params"].get("run_id") or "").strip()
+        if not pipelineiq_run_id:
             raise AirflowFailException("trigger with the parameter run_id")
         try:
-            run_script(load_settings(), "run_evaluation.py", run_id)
+            run_script(load_settings(), "run_evaluation.py", pipelineiq_run_id)
         except StageFailed as exc:
             raise AirflowFailException(str(exc)) from exc
-        return run_id
+        return pipelineiq_run_id
 
     evaluate_run()

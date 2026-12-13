@@ -45,6 +45,17 @@ def run_script(settings: Settings, script: str, *args: str, emit: Callable[[str]
     return "".join(lines)
 
 
+def run_stage_unless_approved(settings: Settings, script: str, run_id: str,
+                              emit: Callable[[str], None] = print) -> str:
+    """Run an LLM stage (profiler agent, planner) for ``run_id`` unless the run already has an approved spec: then do
+    nothing at all (no LLM call, no file touched), say so and pass the run id through."""
+    if has_approved_spec(settings, run_id):
+        emit(f"skipped: approved spec exists for {run_id}")
+        return run_id
+    run_script(settings, script, run_id, emit=emit)
+    return run_id
+
+
 def parse_run_id(output: str) -> str:
     """The run id a landing script printed (``run_id: <id>``)."""
     found = RUN_ID_LINE.findall(output)
