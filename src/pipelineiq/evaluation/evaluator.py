@@ -4,7 +4,8 @@ A measuring instrument, never an input to generation: nothing in the planner, pr
 generation or any prompt builder imports this package, and its output (``data/lake/eval/``) is read by no agent.
 Comparison is at record level (by record_ref) between the run's Silver + quarantine outputs and the key:
 classification (silver vs quarantine, primary reason code), flags, canonical values and timestamps, masked text,
-row counts per layer and the gap report. Dataset-specific names live in ``config/evaluation/<dataset>.yaml``.
+row counts per layer; and, when the run has Gold, the daily values and charges (rolled up to the key's grain) and the
+gap report per missing interval, each mismatch shown with the inputs that produced it. Dataset-specific names live in ``config/evaluation/<dataset>.yaml``.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ class AnswerKey:
     pii: list[dict[str, str]]
     gaps: list[dict[str, str]]
     manifest: dict[str, Any]
+    gold: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -44,6 +46,7 @@ class RunOutputs:
     silver: dict[str, tuple[str, dict[str, Any]]]  # record_ref -> (entity, silver row)
     quarantine: dict[str, tuple[str, dict[str, Any]]]  # record_ref -> (entity, quarantine row)
     bronze_raw: dict[str, dict[str, Any]] = field(default_factory=dict)  # record_ref -> raw Bronze values
+    gold: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # gold output name -> rows
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -72,8 +75,10 @@ def load_answer_key(project_root: Path, cfg: Mapping[str, Any]) -> AnswerKey:
         raise FileNotFoundError(f"answer key not found: {key / cfg['outcomes']}")
     manifest_path = base / cfg.get("manifest", "")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if cfg.get("manifest") and manifest_path.is_file() else {}
+    gold_file = (cfg.get("gold") or {}).get("file")
     return AnswerKey(_csv(key / cfg["outcomes"]), _csv(key / cfg["pii"]) if cfg.get("pii") else [],
-                     _csv(key / cfg["gaps"]) if cfg.get("gaps") else [], manifest)
+                     _csv(key / cfg["gaps"]) if cfg.get("gaps") else [], manifest,
+                     _csv(key / gold_file) if gold_file else [])
 
 
 def load_run_outputs(storage_root: Path, run_id: str) -> RunOutputs:
@@ -90,7 +95,9 @@ def load_run_outputs(storage_root: Path, run_id: str) -> RunOutputs:
     for path in sorted((storage_root / "bronze" / f"run_id={run_id}").glob("*.parquet")):
         for row in pq.read_table(path).to_pylist():
             raw[row["record_ref"]] = {k: v for k, v in row.items() if k not in LINEAGE}
-    return RunOutputs(silver, quarantine, raw)
+    gold = {path.stem: pq.read_table(path).to_pylist()
+            for path in sorted((storage_root / "gold" / f"run_id={run_id}").glob("*.parquet"))}
+    return RunOutputs(silver, quarantine, raw, gold)
 
 
 def _float(text: str | None) -> float | None:
@@ -199,6 +206,8 @@ def evaluate(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs, run_id: st
     total = len(key.outcomes)
 
     pii = _pii_check(cfg, key, out)
+    gaps = _gap_check(cfg, key, out)
+    gold = _gold_check(cfg, key, out)
     manifest = key.manifest
     actual_reason = Counter(r["reason_code"] for _, r in out.quarantine.values())
     actual_flags = Counter(f for _, r in out.silver.values() for f in r.get("flags") or [])
@@ -212,6 +221,9 @@ def evaluate(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs, run_id: st
             "value_match_rate": _ratio(values["value"]["match"], values["value"]["compared"]),
             "timestamp_match_rate": _ratio(values["timestamp"]["match"], values["timestamp"]["compared"]),
             "pii_spans_leaked": pii["leaked"],
+            "gold_value_match_rate": (gold.get("metrics") or {}).get("value_match_rate"),
+            "gold_charge_match_rate": (gold.get("metrics") or {}).get("charge_match_rate"),
+            "gap_reason_accuracy": gaps.get("reason_accuracy"),
         },
         "row_counts": {
             "landed_expected": (manifest.get("reconciliation") or {}).get("landed"),
@@ -235,10 +247,8 @@ def evaluate(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs, run_id: st
                   "actual_counts": dict(sorted(actual_flags.items())), "examples": dict(flag_examples)},
         "values": {k: dict(v) for k, v in values.items()} | {"examples": dict(value_examples)},
         "pii": pii,
-        "gaps": {"expected_total": len(key.gaps),
-                 "expected_by_cause": dict(Counter(g.get(cfg.get("gap_columns", {}).get("cause", "cause"), "")
-                                                   for g in key.gaps)),
-                 "actual": None, "note": "the pipeline produces no gap report yet (Gold step)"},
+        "gaps": gaps,
+        "gold": gold,
         "unexpected_output_records": unexpected[:MAX_EXAMPLES],
     }
 
@@ -265,6 +275,223 @@ def _pii_check(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs) -> dict[
     return {"spans": len(key.pii), "checked": checked, "leaked": len(leaked), "leak_examples": leaked[:MAX_EXAMPLES]}
 
 
+NOT_A_GAP, NOT_IN_KEY = "NOT_A_GAP", "NOT_IN_KEY"
+SILVER_NOISE = (*LINEAGE, "source_table", "flags")
+
+
+def _utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return _timestamp(value) if isinstance(value, str) else None
+
+
+def _day(value: Any) -> str:
+    return str(value)[:10]
+
+
+def _plain(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in row.items() if k not in SILVER_NOISE}
+
+
+def _silver_rows(out: RunOutputs, entity: str | None) -> list[dict[str, Any]]:
+    return [row for e, row in out.silver.values() if e == entity] if entity else []
+
+
+def _measure_index(cfg: Mapping[str, Any], out: RunOutputs) -> dict[tuple[str, str], dict[str, Any]]:
+    """(key, UTC day) -> silver interval count and value sum: the inputs Gold summed."""
+    m = (cfg.get("gold") or {}).get("measure") or {}
+    index: dict[tuple[str, str], dict[str, Any]] = defaultdict(lambda: {"silver_intervals": 0, "silver_sum": 0.0})
+    for row in _silver_rows(out, m.get("entity")):
+        at = _utc(row.get(m["timestamp"]))
+        if at is None:
+            continue
+        cell = index[(str(row[m["key"]]), at.date().isoformat())]
+        cell["silver_intervals"] += 1
+        cell["silver_sum"] += float(row.get(m["value"]) or 0.0)
+    return index
+
+
+def _reason_mapper(cfg: Mapping[str, Any]):
+    mapping = cfg.get("gap_reason_map") or {}
+
+    def mapped(reason: str) -> str:
+        cls, _, code = reason.partition(":")
+        return str(mapping[cls]).replace("{code}", code) if cls in mapping else reason
+    return mapped
+
+
+def _gap_check(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs) -> dict[str, Any]:
+    """Per missing interval: is it a gap on both sides, and does our reason map to the key's cause?"""
+    c = cfg.get("gap_columns") or {}
+    cause_col = c.get("cause", "cause")
+    result: dict[str, Any] = {"expected_total": len(key.gaps),
+                              "expected_by_cause": dict(Counter(g.get(cause_col, "") for g in key.gaps))}
+    g = cfg.get("gold") or {}
+    rows = out.gold.get((g.get("outputs") or {}).get("gaps", ""))
+    if rows is None or not c.get("key") or not c.get("timestamp"):
+        return result | {"actual": None, "reason_accuracy": None, "note": "the run has no gap report (run run_gold.py)"}
+    ours = g["ours"]
+    mapped = _reason_mapper(cfg)
+    expected = {(str(r[c["key"]]), _timestamp(r[c["timestamp"]])): r[cause_col] for r in key.gaps}
+    actual = {(str(r[ours["key"]]), _utc(r[ours["gap_timestamp"]])): str(r[ours["reason"]]) for r in rows}
+    measure = _measure_index(cfg, out)
+    gap_reasons_on: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+    for (k, at), reason in actual.items():
+        gap_reasons_on[(k, at.date().isoformat())][reason] += 1
+    ev = g.get("events") or {}
+    events = _silver_rows(out, ev.get("entity"))
+
+    def inputs(k: str, at: datetime, cause: str) -> dict[str, Any]:
+        day = at.date().isoformat()
+        quarantined = [{"record_ref": ref, "reason_code": row.get("reason_code"), "raw_values": row.get("raw_values")}
+                       for ref, (_, row) in sorted(out.quarantine.items()) if k in str(row.get("raw_values") or "")]
+        quarantined.sort(key=lambda q: q["reason_code"] != cause)
+        return {"silver_that_day": measure.get((k, day)), "our_gap_reasons_that_day": dict(gap_reasons_on.get((k, day), {})),
+                "quarantined_records_of_key": quarantined[:5], "quarantined_records_of_key_total": len(quarantined),
+                "events_that_day": [_plain(e) for e in events if str(e.get(ev.get("key"))) == k
+                                    and (_utc(e.get(ev.get("timestamp"))) or at).date().isoformat() == day][:10]}
+
+    cross: Counter[tuple[str, str]] = Counter()
+    kinds: Counter[str] = Counter()
+    examples: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for slot in sorted(set(expected) | set(actual), key=lambda s: (s[0], s[1] or datetime.min.replace(tzinfo=UTC))):
+        want = expected.get(slot, NOT_IN_KEY)
+        got = actual.get(slot)
+        got_mapped = mapped(got) if got is not None else NOT_A_GAP
+        cross[(want, got or NOT_A_GAP)] += 1
+        if want != got_mapped:
+            kind = f"{want} -> {got_mapped}"
+            kinds[kind] += 1
+            if len(examples[kind]) < MAX_EXAMPLES and slot[1] is not None:
+                examples[kind].append({"id": f"{slot[0]} {slot[1].isoformat()}", "expected": {"cause": want},
+                                       "actual": {"reason": got}, "inputs": inputs(slot[0], slot[1], want)})
+    both = set(expected) & set(actual)
+    reason_ok = sum(expected[s] == mapped(actual[s]) for s in both)
+    causes = sorted(set(expected.values()) | {mapped(r) for r in actual.values()})
+    per_cause = {}
+    for cause in causes:
+        tp = sum(1 for s in both if expected[s] == cause and mapped(actual[s]) == cause)
+        exp_n = sum(1 for v in expected.values() if v == cause)
+        act_n = sum(1 for v in actual.values() if mapped(v) == cause)
+        per_cause[cause] = {"expected": exp_n, "actual": act_n, "tp": tp,
+                            "precision": _ratio(tp, act_n), "recall": _ratio(tp, exp_n)}
+    return result | {
+        "actual": len(actual), "actual_by_reason": dict(sorted(Counter(actual.values()).items())),
+        "slots_in_both": len(both), "only_in_key": len(set(expected) - set(actual)),
+        "only_in_ours": len(set(actual) - set(expected)),
+        "slot_precision": _ratio(len(both), len(actual)), "slot_recall": _ratio(len(both), len(expected)),
+        "reason_accuracy": _ratio(reason_ok, len(both)), "per_cause": per_cause,
+        "cross_tab": [{"expected": e, "actual": a, "count": n} for (e, a), n in sorted(cross.items())],
+        "mismatch_counts": dict(kinds), "examples": dict(examples)}
+
+
+def _gold_check(cfg: Mapping[str, Any], key: AnswerKey, out: RunOutputs) -> dict[str, Any]:
+    """Daily value and charge per key row, our rows rolled up to the key's grain, each mismatch with its inputs."""
+    g = cfg.get("gold")
+    if not g:
+        return {"note": "no gold section in the evaluation config"}
+    outs, ours, kc = g["outputs"], g["ours"], g["key_columns"]
+    measure_rows, charge_rows = out.gold.get(outs.get("measure", "")), out.gold.get(outs.get("charge", ""))
+    if measure_rows is None and charge_rows is None:
+        return {"expected_rows": len(key.gold), "note": "the run has no gold output (run run_gold.py)"}
+    gb = g["group_by"]
+    group_of = {str(r[gb["key"]]): str(r[gb["group"]]) for r in _silver_rows(out, gb["entity"])}
+    rolled: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def cell(row: Mapping[str, Any]) -> dict[str, Any]:
+        k = str(row[ours["key"]])
+        at = (group_of.get(k, k), _day(row[ours["day"]]))
+        return rolled.setdefault(at, {"keys": [], "value": 0.0, "expected": 0, "present": 0, "charge": 0.0,
+                                      "labels": set(), "rows": []})
+    for row in measure_rows or []:
+        c = cell(row)
+        c["keys"].append(str(row[ours["key"]]))
+        c["value"] += float(row[ours["value"]] or 0.0)
+        c["expected"] += int(row[ours["expected"]])
+        c["present"] += int(row[ours["present"]])
+    for row in charge_rows or []:
+        c = cell(row)
+        c["charge"] += float(row[ours["charge"]] or 0.0)
+        c["labels"].update(row.get(ours["labels"]) or [])
+        c["rows"].append(_plain(row))
+    measure = _measure_index(cfg, out)
+    gaps_rows = out.gold.get(outs.get("gaps", "")) or []
+    gap_reasons: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+    for row in gaps_rows:
+        at = _utc(row[ours["gap_timestamp"]])
+        gap_reasons[(str(row[ours["key"]]), at.date().isoformat() if at else "")][str(row[ours["reason"]])] += 1
+    assign, rates = g.get("assignments") or {}, g.get("rates") or {}
+    assignment_rows = _silver_rows(out, assign.get("entity"))
+    rate_rows = _silver_rows(out, rates.get("entity"))
+    vtol, mtol = float(g.get("value_tolerance", 1e-6)), float(g.get("money_tolerance", 0.005))
+
+    def inputs(group: str, day: str, c: Mapping[str, Any] | None) -> dict[str, Any]:
+        keys = sorted({k for k, grp in group_of.items() if grp == group} | set((c or {}).get("keys", [])))
+        mine = [_plain(a) for a in assignment_rows if str(a.get(assign.get("group"))) == group]
+        labels = {str(a.get(assign.get("label"))) for a in mine}
+        return {"keys": {k: {**(measure.get((k, day)) or {"silver_intervals": 0, "silver_sum": 0.0}),
+                             "our_gap_reasons": dict(gap_reasons.get((k, day), {}))} for k in keys},
+                "our_charge_rows": (c or {}).get("rows", []), "assignments": mine,
+                "rates": [_plain(r) for r in rate_rows if str(r.get(rates.get("label"))) in labels]}
+
+    stats: Counter[str] = Counter()
+    max_diff = {"value": 0.0, "charge": 0.0}
+    kinds: Counter[str] = Counter()
+    examples: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    seen = set()
+    for rec in key.gold:
+        group, day = str(rec[kc["group"]]), _day(rec[kc["day"]])
+        seen.add((group, day))
+        c = rolled.get((group, day))
+        expected = {k: rec.get(v) for k, v in kc.items()}
+        problems = []
+        if c is None:
+            problems.append("missing")
+            actual: dict[str, Any] = {}
+        else:
+            actual = {"keys": c["keys"], "value": c["value"], "charge": c["charge"], "expected": c["expected"],
+                      "present": c["present"], "labels": sorted(c["labels"])}
+            stats["compared"] += 1
+            for name, tol in (("value", vtol), ("charge", mtol)):
+                want = _float(rec.get(kc.get(name, "")))
+                if want is None:
+                    continue
+                diff = abs(want - c[name])
+                max_diff[name] = max(max_diff[name], diff)
+                stats[f"{name}_compared"] += 1
+                stats[f"{name}_match"] += diff <= tol
+                if diff > tol:
+                    problems.append(name)
+            counts_ok = all(_float(rec.get(kc.get(n, ""))) in (None, float(c[n])) for n in ("expected", "present"))
+            stats["counts_match"] += counts_ok
+            if not counts_ok:
+                problems.append("counts")
+            if kc.get("label") and rec.get(kc["label"]):
+                stats["label_compared"] += 1
+                label_ok = rec[kc["label"]] in c["labels"]
+                stats["label_match"] += label_ok
+                if not label_ok:
+                    problems.append("label")
+        for kind in problems:
+            kinds[kind] += 1
+            if len(examples[kind]) < MAX_EXAMPLES:
+                examples[kind].append({"id": f"{group} {day}", "expected": expected, "actual": actual,
+                                       "inputs": inputs(group, day, c)})
+    n = stats["compared"]
+    return {
+        "expected_rows": len(key.gold), "rolled_up_rows": len(rolled), "compared": n,
+        "rows_not_in_key": len(set(rolled) - seen),
+        "metrics": {"value_match": stats["value_match"], "value_compared": stats["value_compared"],
+                    "value_match_rate": _ratio(stats["value_match"], stats["value_compared"]),
+                    "value_max_abs_diff": round(max_diff["value"], 9),
+                    "charge_match": stats["charge_match"], "charge_compared": stats["charge_compared"],
+                    "charge_match_rate": _ratio(stats["charge_match"], stats["charge_compared"]),
+                    "charge_max_abs_diff": round(max_diff["charge"], 9),
+                    "counts_match": stats["counts_match"], "label_match": stats["label_match"],
+                    "label_compared": stats["label_compared"], "value_tolerance": vtol, "money_tolerance": mtol},
+        "mismatch_counts": dict(kinds), "examples": dict(examples)}
+
+
 def _fmt(value: Any) -> str:
     return "-" if value is None else (f"{value:.4f}" if isinstance(value, float) else str(value))
 
@@ -282,7 +509,9 @@ def render_markdown(result: Mapping[str, Any]) -> str:
              f"(landed expected {rc['landed_expected']})",
              f"- value match rate: {_fmt(h['value_match_rate'])}; timestamp match rate: {_fmt(h['timestamp_match_rate'])}; "
              f"PII spans leaked: {h['pii_spans_leaked']}; missing from output: {h['records_missing_from_output']}; "
-             f"unexpected output records: {h['unexpected_output_records']}", "",
+             f"unexpected output records: {h['unexpected_output_records']}",
+             f"- gold value match rate: {_fmt(h['gold_value_match_rate'])}; gold charge match rate: "
+             f"{_fmt(h['gold_charge_match_rate'])}; gap reason accuracy: {_fmt(h['gap_reason_accuracy'])}", "",
              "## Reason codes (primary reason; SILVER = kept)", "",
              "| label | expected | actual | tp | precision | recall |", "|---|---|---|---|---|---|"]
     for label, s in result["reason_codes"]["per_code"].items():
@@ -313,9 +542,50 @@ def render_markdown(result: Mapping[str, Any]) -> str:
     section("Flag mismatches (fp = flagged but not expected, fn = expected but missing)", result["flags"]["examples"],
             flag_counts)
     section("Value mismatches", result["values"]["examples"])
+    def with_inputs(title: str, block: Mapping[str, Any]) -> None:
+        lines.extend(["", f"### {title}", ""])
+        groups, counts = block.get("examples") or {}, block.get("mismatch_counts") or {}
+        if not groups:
+            lines.append("- none")
+        for kind, examples in groups.items():
+            total = counts.get(kind, len(examples))
+            lines.append(f"#### {kind} ({total}{', first ' + str(len(examples)) + ' shown' if total > len(examples) else ''})")
+            for ex in examples:
+                lines.append(f"- `{ex['id']}` expected {json.dumps(ex['expected'], default=str)} | actual "
+                             f"{json.dumps(ex['actual'], default=str)}")
+                lines.append(f"  - inputs: {json.dumps(ex['inputs'], ensure_ascii=False, default=str)}")
+
+    gd = result.get("gold") or {}
+    lines += ["", "## Gold daily values and charges", ""]
+    if "metrics" not in gd:
+        lines.append(f"- {gd.get('note', 'not evaluated')}")
+    else:
+        m = gd["metrics"]
+        lines += [f"- key rows {gd['expected_rows']}; compared {gd['compared']}; our rolled-up rows {gd['rolled_up_rows']} "
+                  f"({gd['rows_not_in_key']} not in the key)",
+                  f"- value: {m['value_match']}/{m['value_compared']} within {m['value_tolerance']} "
+                  f"(max abs diff {_fmt(m['value_max_abs_diff'])})",
+                  f"- charge: {m['charge_match']}/{m['charge_compared']} within {m['money_tolerance']} "
+                  f"(max abs diff {_fmt(m['charge_max_abs_diff'])})",
+                  f"- interval counts match: {m['counts_match']}/{gd['compared']}; label match: "
+                  f"{m['label_match']}/{m['label_compared']}"]
+        with_inputs("Gold mismatches (inputs: silver intervals per key, our gap reasons, assignment and rate rows in force)", gd)
     g = result["gaps"]
-    lines += ["", "## Gap report", "", f"- expected {g['expected_total']} missing intervals {g['expected_by_cause']}; "
-              f"actual: {g['note']}", ""]
+    lines += ["", "## Gap report", "", f"- expected {g['expected_total']} missing intervals {g['expected_by_cause']}"]
+    if g.get("actual") is None:
+        lines.append(f"- actual: {g.get('note')}")
+    else:
+        lines += [f"- ours {g['actual']} {g['actual_by_reason']}",
+                  f"- slots in both {g['slots_in_both']}; only in key {g['only_in_key']}; only in ours {g['only_in_ours']}; "
+                  f"slot precision {_fmt(g['slot_precision'])}, recall {_fmt(g['slot_recall'])}; reason accuracy "
+                  f"{_fmt(g['reason_accuracy'])}", "", "| key cause | expected | ours (mapped) | tp | precision | recall |",
+                  "|---|---|---|---|---|---|"]
+        lines += [f"| {c} | {s['expected']} | {s['actual']} | {s['tp']} | {_fmt(s['precision'])} | {_fmt(s['recall'])} |"
+                  for c, s in g["per_cause"].items()]
+        lines += ["", "Cross-tab (key cause -> our reason):", ""]
+        lines += [f"- {x['expected']} -> {x['actual']}: {x['count']}" for x in g["cross_tab"]]
+        with_inputs("Gap mismatches (inputs: silver that day, quarantined records of the key, events that day)", g)
+    lines.append("")
     return "\n".join(lines)
 
 

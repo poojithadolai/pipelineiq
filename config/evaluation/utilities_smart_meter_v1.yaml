@@ -18,7 +18,22 @@ outcome_columns:
   timestamp: true_interval_start_utc
 status_values: {silver: SILVER, quarantine: QUARANTINE}
 pii_columns: {source_file: source_file, locator: locator, column: field, entity_type: entity_type, text: text}
-gap_columns: {cause: cause}
+gap_columns: {key: meter_id, timestamp: interval_start_utc, cause: cause}
+# Our gap reasons -> the key's gap causes ("{code}" = the quarantine reason code after "QUARANTINED:").
+gap_reason_map: {QUARANTINED: "{code}", EXPLAINED_BY_EVENT: GAP_EXPLAINED, UNEXPLAINED: GAP_UNEXPLAINED}
+gold:
+  file: expected_gold_daily_usage.csv
+  key_columns: {group: customer_id, day: billing_date_utc, value: total_kwh, charge: estimated_charge_gbp, expected: intervals_expected, present: intervals_present, label: tariff_code}
+  outputs: {measure: daily_consumption, charge: daily_charge, gaps: gap_report}
+  ours: {key: meter_id, day: day, value: total_kwh, charge: charge_gbp, expected: intervals_expected, present: intervals_present, labels: tariff_codes, label_amounts: charge_by_tariff_gbp, gap_timestamp: interval_start, reason: reason}
+  # The key's grain is group x day: our key rolls up to the group through this silver entity.
+  group_by: {entity: meter_registry, key: meter_id, group: customer_id}
+  measure: {entity: meter_reading, key: meter_id, timestamp: interval_start, value: energy_kwh}
+  assignments: {entity: customer_tariff, group: customer_id, label: tariff_code}
+  rates: {entity: tariff, label: tariff_code}
+  events: {entity: meter_event, key: meter_id, timestamp: event_timestamp}
+  value_tolerance: 0.000001
+  money_tolerance: 0.005
 # answer-key entity -> pipeline entity, the silver field compared with the expected value / expected timestamp
 entities:
   reading: {entity: meter_reading, value_field: energy_kwh, timestamp_field: interval_start}

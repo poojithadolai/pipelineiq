@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+from datetime import UTC, date, datetime
 import sys
 from pathlib import Path
 
@@ -172,3 +173,95 @@ def test_agents_planner_profiler_and_prompt_builders_load_without_the_evaluator(
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          env={"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"})
     assert out.stdout.strip() == "[]"
+
+
+GOLD_CONFIG = CONFIG | {
+    "gap_columns": {"key": "dev", "timestamp": "at", "cause": "cause"},
+    "gap_reason_map": {"QUARANTINED": "{code}", "EXPLAINED_BY_EVENT": "GAP_EXPLAINED", "UNEXPLAINED": "GAP_UNEXPLAINED"},
+    "gold": {
+        "file": "gold.csv",
+        "key_columns": {"group": "owner", "day": "date", "value": "total", "charge": "cost", "expected": "n_exp",
+                        "present": "n_present", "label": "plan"},
+        "outputs": {"measure": "usage", "charge": "cost", "gaps": "gaps"},
+        "ours": {"key": "dev", "day": "day", "value": "total", "charge": "cost", "expected": "n_exp",
+                 "present": "n_present", "labels": "plans", "label_amounts": "plan_amounts", "gap_timestamp": "at",
+                 "reason": "reason"},
+        "group_by": {"entity": "device", "key": "dev", "group": "owner"},
+        "measure": {"entity": "reading", "key": "dev", "timestamp": "at", "value": "amount"},
+        "assignments": {"entity": "plan_assignment", "group": "owner", "label": "plan"},
+        "rates": {"entity": "price", "label": "plan"},
+        "events": {"entity": "event", "key": "dev", "timestamp": "at"},
+        "value_tolerance": 1e-6, "money_tolerance": 0.005,
+    },
+}
+
+
+def _gold_world(world: tuple[Path, Path]) -> dict:
+    root, lake = world
+    key = root / "data" / "toy" / ANSWER_KEY_DIR
+    (key / "gold.csv").write_text("owner,date,total,cost,n_exp,n_present,plan\nO1,2020-01-01,4.0,0.9,4,3,A\n"
+                                  "O2,2020-01-01,1.0,0.1,2,2,B\n", encoding="utf-8")
+    (key / "gaps.csv").write_text("dev,at,cause\nD2,2020-01-01T00:30:00Z,MISSING\nD1,2020-01-01T01:00:00Z,BAD_TIME\n"
+                                  "D3,2020-01-01T00:00:00Z,GAP_EXPLAINED\n", encoding="utf-8")
+    silver, gold = lake / "silver" / f"run_id={RUN}", lake / "gold" / f"run_id={RUN}"
+    ts = lambda text: datetime.fromisoformat(text).replace(tzinfo=UTC)  # noqa: E731
+    _parquet(silver / "device.parquet", [{"record_ref": f"d|{d}", "dev": d, "owner": "O1"} for d in ("D1", "D2")])
+    _parquet(silver / "reading.parquet", [
+        {"record_ref": f"r|{i}", "dev": d, "at": ts(t), "amount": v}
+        for i, (d, t, v) in enumerate([("D1", "2020-01-01T00:00", 1.0), ("D1", "2020-01-01T00:30", 2.0),
+                                       ("D2", "2020-01-01T00:00", 1.0)])])
+    _parquet(silver / "plan_assignment.parquet", [{"record_ref": "p|1", "owner": "O1", "plan": "A", "from": "2019-01-01"}])
+    _parquet(silver / "price.parquet", [{"record_ref": "x|1", "plan": "A", "rate": 0.2},
+                                        {"record_ref": "x|2", "plan": "B", "rate": 9.0}])
+    _parquet(silver / "event.parquet", [{"record_ref": "e|1", "dev": "D1", "at": ts("2020-01-01T00:55"), "type": "OFF"}])
+    _parquet(lake / "quarantine" / f"run_id={RUN}" / "reading.parquet", [
+        {"record_ref": "r|9", "source_table": "T02", "reason_code": "BAD_TIME", "rule_ids": ["r2"],
+         "raw_values": '{"dev": "D1", "at": "2099-01-01 01:00"}'}])
+    _parquet(gold / "usage.parquet", [
+        {"dev": "D1", "day": date(2020, 1, 1), "total": 3.0, "n_exp": 2, "n_present": 2},
+        {"dev": "D2", "day": date(2020, 1, 1), "total": 1.0, "n_exp": 2, "n_present": 1}])
+    _parquet(gold / "cost.parquet", [
+        {"dev": "D1", "day": date(2020, 1, 1), "cost": 0.6, "plans": ["A"], "plan_amounts": [0.6]},
+        {"dev": "D2", "day": date(2020, 1, 1), "cost": 0.2, "plans": ["A"], "plan_amounts": [0.2]}])
+    _parquet(gold / "gaps.parquet", [
+        {"dev": "D2", "at": ts("2020-01-01T00:30"), "day": date(2020, 1, 1), "reason": "QUARANTINED:MISSING"},
+        {"dev": "D1", "at": ts("2020-01-01T01:00"), "day": date(2020, 1, 1), "reason": "UNEXPLAINED"}])
+    return evaluate(GOLD_CONFIG, load_answer_key(root, GOLD_CONFIG), load_run_outputs(lake, RUN), RUN)
+
+
+def test_gold_values_and_charges_roll_up_to_the_key_grain_with_inputs(world: tuple[Path, Path]) -> None:
+    r = _gold_world(world)
+    g = r["gold"]
+    m = g["metrics"]
+    assert g["expected_rows"] == 2 and g["compared"] == 1 and g["mismatch_counts"]["missing"] == 1
+    assert m["value_match"] == 1 and m["value_max_abs_diff"] == 0.0  # D1 3.0 + D2 1.0 == key 4.0
+    assert m["charge_match"] == 0 and abs(m["charge_max_abs_diff"] - 0.1) < 1e-9
+    assert m["counts_match"] == 1 and m["label_match"] == 1
+    ex = g["examples"]["charge"][0]
+    assert ex["id"] == "O1 2020-01-01" and abs(ex["actual"]["charge"] - 0.8) < 1e-9
+    assert ex["inputs"]["keys"]["D1"]["silver_intervals"] == 2 and ex["inputs"]["keys"]["D1"]["silver_sum"] == 3.0
+    assert ex["inputs"]["keys"]["D1"]["our_gap_reasons"] == {"UNEXPLAINED": 1}
+    assert [a["plan"] for a in ex["inputs"]["assignments"]] == ["A"] and ex["inputs"]["rates"] == [{"plan": "A", "rate": 0.2}]
+    assert r["headline"]["gold_charge_match_rate"] == 0.0 and r["headline"]["gold_value_match_rate"] == 1.0
+
+
+def test_gap_report_per_interval_reason_mapping_and_evidence(world: tuple[Path, Path]) -> None:
+    r = _gold_world(world)
+    g = r["gaps"]
+    assert g["actual"] == 2 and g["slots_in_both"] == 2 and g["only_in_key"] == 1 and g["only_in_ours"] == 0
+    assert g["reason_accuracy"] == 0.5 and r["headline"]["gap_reason_accuracy"] == 0.5
+    assert g["per_cause"]["MISSING"] == {"expected": 1, "actual": 1, "tp": 1, "precision": 1.0, "recall": 1.0}
+    assert {"expected": "BAD_TIME", "actual": "UNEXPLAINED", "count": 1} in g["cross_tab"]
+    ex = g["examples"]["BAD_TIME -> GAP_UNEXPLAINED"][0]
+    assert ex["inputs"]["quarantined_records_of_key"][0]["reason_code"] == "BAD_TIME"  # why the key calls it BAD_TIME
+    assert ex["inputs"]["events_that_day"][0]["type"] == "OFF"
+    assert g["mismatch_counts"]["GAP_EXPLAINED -> NOT_A_GAP"] == 1
+    md = render_markdown(r)
+    assert "## Gold daily values and charges" in md and "BAD_TIME -> GAP_UNEXPLAINED" in md and "2099-01-01 01:00" in md
+
+
+def test_gold_section_says_when_the_run_has_no_gold(world: tuple[Path, Path]) -> None:
+    root, lake = world
+    r = evaluate(GOLD_CONFIG, load_answer_key(root, GOLD_CONFIG), load_run_outputs(lake, RUN), RUN)
+    assert "no gold output" in r["gold"]["note"] and r["gaps"]["actual"] is None
+    assert "run run_gold.py" in render_markdown(r)
