@@ -14,6 +14,8 @@ import pyarrow.parquet as pq
 
 from pipelineiq.agents.profiler_agent import load_profile
 from pipelineiq.codegen.bronze import SpecNotApproved, load_approved_spec
+from pipelineiq.codegen.bronze_loop import OK_STATUSES
+from pipelineiq.codegen.lineage import load_lineage
 from pipelineiq.codegen.registry import Registry
 from pipelineiq.codegen.silver_gates import ConservationError, conservation_problems
 from pipelineiq.codegen.silver_loop import EntityResult, SilverContext, run_entity
@@ -40,7 +42,7 @@ class SilverResult:
 
     @property
     def ok(self) -> bool:
-        return all(e.status in ("passed", "reused") for e in self.entities) and self.reconciliation["status"] == "ok"
+        return all(e.status in OK_STATUSES for e in self.entities) and self.reconciliation["status"] == "ok"
 
     @property
     def tokens(self) -> int:
@@ -166,7 +168,8 @@ def run_silver(
     profile = load_profile(settings, run_id)
     pack = load_rule_pack(settings.project_root / "rulepacks" / spec["rule_pack"])
     plans = build_silver_plans(spec, pack, profile)
-    ctx = SilverContext(settings, run_id, profile, llm_factory, ops, Registry(settings.storage_root), on_step)
+    ctx = SilverContext(settings, run_id, profile, llm_factory, ops, Registry(settings.storage_root), on_step,
+                        lineage=load_lineage(settings, run_id))
     gate = _LazyGate(gate_factory)
     produced: dict[str, pa.Table] = {}
     results: list[EntityResult] = []

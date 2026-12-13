@@ -215,3 +215,65 @@ def test_generation_cost_counts_only_the_generating_invocation_of_versions_in_us
     assert cost["not_in_log"] == ["silver/E2"]
     html = render_html(d)
     assert "all attempts including failed ones" in html and "one-time generation cost of the versions now in use" in html
+
+
+# ---- schema drift section ------------------------------------------------------------------------------------------
+
+def _drift_world(settings: Settings, ops: ReportOps) -> None:
+    from pipelineiq.codegen.registry import Registry
+
+    drift = settings.storage_root / "drift" / f"run_id={RUN}"
+    drift.mkdir(parents=True)
+    finding = {"type": "COLUMN_RENAMED_CANDIDATE", "from": "kwh", "to": "reading", "score": 0.9, "type_hint": "number",
+               "evidence": {}, "touches_spec": True, "requires_approval": True}
+    added = {"type": "COLUMN_ADDED", "column": "quality", "type_hint": "text", "touches_spec": False, "requires_approval": False}
+    (drift / "drift_report.json").write_text(json.dumps({
+        "run_id": RUN, "previous_run_id": "run_prev", "mode": "inherit", "totals": {},
+        "tables": [{"logical_id": "a|csv|data", "previous": {"source_file": "a.csv", "table": "data"},
+                    "current": {"source_file": "a.csv", "table": "data"}, "findings": [finding, added], "needs_approval": True}]}))
+    spec = settings.storage_root / "spec" / f"run_id={RUN}"
+    (spec / "spec_diff.json").write_text(json.dumps({
+        "tables": [{"table_id": "T01", "mappings_changed": [{"field": "obs.value", "from": "kwh", "to": "reading"}],
+                    "columns_added": ["quality"], "columns_removed": []}],
+        "decisions": {"inherited": ["D01", "D02"], "new": ["DR_T01", "DX_T01"], "requiring_approval": ["DR_T01"]}}))
+    approved = json.loads((spec / "pipeline_spec.approved.json").read_text())
+    approved.update(version=2, parent={"run_id": "run_prev", "version": 1, "content_hash": "x"})
+    approved["decisions"].append({"id": "DR_T01", "kind": "schema_drift_mapping", "summary": "T01 schema drift: kwh -> reading",
+                                  "tier": "MEDIUM", "status": "approved", "approval_required": True, "reasons": []})
+    (spec / "pipeline_spec.approved.json").write_text(json.dumps(approved))
+    ops.create_approval_request("dsn", RUN, "DR_T01", "T01 schema drift: kwh -> reading", [], {}, [])
+    ops.decide_approval("dsn", 2, "approved", "alice", None)
+    registry = Registry(settings.storage_root)
+    v = registry.set_status(registry.add("fpnew", "x = 2\n", "t", 0, None, table_id="T01", logical_id="a|csv|data"), "tests_passed")
+    registry.record_lineage(v, "x = 1\n", "fpold/v1")
+    ops.rows = [action("bronze_loop", "evolve_start", {"table_id": "T01", "fingerprint": "fpnew", "parent_fingerprint": "fpold", "parent_version": 1}),
+                action("test_generator", "llm_call", {"tokens": 30}),
+                action("bronze_loop", "bronze_written", {"table_id": "T01", "version": 1, "attempts": 0, "llm_calls": 1}),
+                action("bronze_loop", "registry_reuse", {"table_id": "T02", "fingerprint": "other", "version": 1}),
+                action("bronze_loop", "bronze_written", {"table_id": "T02", "version": 1, "attempts": 0, "llm_calls": 0})]
+    ops.previous = [action("bronze_loop", "generate_code", {"table_id": "T01", "fingerprint": "fpold"}),
+                    action("code_generator", "llm_call", {"tokens": 400}), action("test_generator", "llm_call", {"tokens": 100}),
+                    action("bronze_loop", "bronze_written", {"table_id": "T01", "version": 1, "attempts": 0, "llm_calls": 2})]
+
+
+def test_drift_section_reports_findings_decisions_code_diff_and_tokens_against_fresh_generation(run, monkeypatch) -> None:
+    settings, ops = run
+    monkeypatch.setattr(ReportOps, "list_agent_actions", lambda self, dsn, run_id: self.previous if run_id == "run_prev" else self.rows)
+    _drift_world(settings, ops)
+    d = collect(settings, ops, RUN, mask)["drift"]
+    assert d["mode"] == "inherit" and d["previous_run"] == "run_prev" and d["spec_version"] == 2
+    assert [(f["type"], f["approval"]) for f in d["findings"]] == [("COLUMN_RENAMED_CANDIDATE", True), ("COLUMN_ADDED", False)]
+    assert d["decisions"]["inherited"] == 2 and d["decisions"]["new"] == ["DR_T01", "DX_T01"]
+    assert [(c["id"], c["status"], c["by"]) for c in d["decisions"]["changed"]] == [("D03", "approved", "alice"), ("DR_T01", "approved", "alice")]
+    (e,) = d["evolution"]
+    assert (e["stage"], e["unit"], e["parent"], e["heals"], e["mode"]) == ("bronze", "T01", "fpold/v1", 0, "evolved")
+    assert e["diff"] == {"added": 1, "removed": 1} and e["tokens"] == 30 and e["fresh_estimate"] == 500
+    html = render_html(collect(settings, ops, RUN, mask))
+    for needle in ("Schema drift", "kwh -&gt; reading (score 0.9", "COLUMN_ADDED", "+1 / -1", "2 inherited unchanged"):
+        assert needle in html
+
+
+def test_a_run_without_a_drift_report_says_so(run) -> None:
+    settings, ops = run
+    d = collect(settings, ops, RUN, mask)
+    assert d["drift"] is None and "no drift analysis for this run" in render_html(d)

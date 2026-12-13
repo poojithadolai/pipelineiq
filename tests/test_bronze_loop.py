@@ -184,3 +184,104 @@ def test_reuse_that_no_longer_passes_is_healed(env) -> None:
     ctx2, fake = build(code_reply(GOOD_CODE))
     res = run_table(ctx2, "T01", "calls.csv", "data")
     assert res.status == "passed" and res.attempts == 1 and res.llm_calls == 1 and res.version == broken.number + 1
+
+
+# ---- evolution: a changed schema starts from the previous approved version -----------------------------------------
+
+def _drifted(env, telecom_gate):
+    """The previous run's table (generated normally), the drifted delivery as run_b, and a context factory for it."""
+    from drift_support import land_and_profile, renamed
+
+    build, ops, profile, settings = env
+    drifted = land_and_profile(settings, telecom_gate, "run_b", {"calls.csv": renamed("calls.csv", {"duration_sec": "call_seconds"})})
+    fp_old, fp_new = (fingerprint(table_schema(p, "calls.csv", "data")) for p in (profile, drifted))
+    assert fp_old != fp_new
+
+    def build_b(*replies: Any):
+        fake = ScriptedResponses(list(replies))
+        llm = GuardedLLM(LLMClient(CREDS, client=SimpleNamespace(responses=fake)), telecom_gate, "run_b", "dsn", ops)
+        return BronzeContext(settings, "run_b", drifted, lambda: llm, ops, Registry(settings.storage_root)), fake
+
+    return build, build_b, ops, settings, fp_old, fp_new
+
+
+def _parent(settings, fp, code):
+    from pipelineiq.table_identity import logical_table_id
+
+    registry = Registry(settings.storage_root)
+    v = registry.add(fp, code, GOOD_TESTS, 0, None, table_id="T01", logical_id=logical_table_id("calls.csv", "data"))
+    return registry.set_status(v, "tests_passed")
+
+
+def test_a_changed_schema_evolves_the_previous_code_and_only_generates_new_blind_tests(env, telecom_gate) -> None:
+    build, build_b, ops, settings, fp_old, fp_new = _drifted(env, telecom_gate)
+    ctx, _ = build(code_reply(GOOD_CODE), reply_tests(GOOD_TESTS))
+    assert run_table(ctx, "T01", "calls.csv", "data").status == "passed"
+    ctx_b, fake = build_b(reply_tests(GOOD_TESTS))
+    res = run_table(ctx_b, "T01", "calls.csv", "data")
+    assert res.status == "evolved" and res.llm_calls == 1 and res.attempts == 0 and res.rows == 24
+    assert "pl.read_csv(source_path" not in fake.calls[0]["input"]  # the test generator never sees code
+    actions = [a for _, a, _, _ in ops.actions]
+    assert "evolve_start" in actions and actions.count("generate_code") == 1  # only run_a generated
+    version = ctx_b.registry.approved(fp_new)
+    assert version.meta["mode"] == "evolved" and version.meta["parent_fingerprint"] == fp_old
+    assert version.meta["evolved_from"] == {"fingerprint": fp_old, "version": 1}
+    assert version.meta["uses"] == {"run_b": "evolved"} and version.meta["diff_lines"] == {"added": 0, "removed": 0}
+    assert (version.path / "code.diff").is_file()
+
+
+def test_evolution_heals_the_previous_code_and_stores_the_diff(env, telecom_gate) -> None:
+    build, build_b, ops, settings, fp_old, fp_new = _drifted(env, telecom_gate)
+    _parent(settings, fp_old, DROPS_LAST_ROW)
+    ctx_b, fake = build_b(reply_tests(GOOD_TESTS), code_reply(GOOD_CODE))
+    res = run_table(ctx_b, "T01", "calls.csv", "data")
+    assert res.status == "evolved" and res.attempts == 1 and res.llm_calls == 2
+    assert "Tests failed" in fake.calls[1]["input"] and "assert 23 == 24" in fake.calls[1]["input"]
+    version = ctx_b.registry.approved(fp_new)
+    assert version.meta["mode"] == "evolved" and version.meta["parent_fingerprint"] == fp_old  # also after a heal
+    assert version.meta["diff_lines"]["added"] + version.meta["diff_lines"]["removed"] > 0
+    assert "df.head" in (version.path / "code.diff").read_text()
+
+
+def test_failed_evolution_falls_back_to_fresh_generation_after_three_heals(env, telecom_gate) -> None:
+    build, build_b, ops, settings, fp_old, fp_new = _drifted(env, telecom_gate)
+    _parent(settings, fp_old, DROPS_LAST_ROW)
+    bad = code_reply(DROPS_LAST_ROW)
+    ctx_b, fake = build_b(reply_tests(GOOD_TESTS), bad, bad, bad, code_reply(GOOD_CODE))
+    res = run_table(ctx_b, "T01", "calls.csv", "data")
+    assert res.status == "passed" and res.attempts == 0 and res.llm_calls == 5  # tests + 3 heals + a fresh generation
+    assert [a for _, a, _, _ in ops.actions].count("heal") == MAX_HEAL
+    assert "evolution_failed_fallback" in [a for _, a, _, _ in ops.actions]
+    version = ctx_b.registry.approved(fp_new)
+    assert version.meta["mode"] == "generated" and version.meta["parent_fingerprint"] is None
+    assert "failed" in [v.status for v in ctx_b.registry.versions(fp_new)]
+    assert version.meta["uses"] == {"run_b": "generated"}
+
+
+def test_after_an_evolution_the_next_run_reuses_everything_with_zero_llm_calls(env, telecom_gate) -> None:
+    build, build_b, ops, settings, fp_old, fp_new = _drifted(env, telecom_gate)
+    ctx, _ = build(code_reply(GOOD_CODE), reply_tests(GOOD_TESTS))
+    run_table(ctx, "T01", "calls.csv", "data")
+    ctx_b, _ = build_b(reply_tests(GOOD_TESTS))
+    assert run_table(ctx_b, "T01", "calls.csv", "data").status == "evolved"
+
+    def no_llm() -> GuardedLLM:
+        raise AssertionError("no LLM call is allowed on a registry hit")
+
+    for run_id, profile in (("run_t", ctx.profile), ("run_b", ctx_b.profile)):
+        again = run_table(BronzeContext(settings, run_id, profile, no_llm, ops, Registry(settings.storage_root)), "T01", "calls.csv", "data")
+        assert again.status == "reused" and again.llm_calls == 0 and again.tokens == 0
+
+
+def test_a_lineage_hint_finds_the_parent_of_versions_stored_without_a_logical_id(env, telecom_gate) -> None:
+    from pipelineiq.table_identity import logical_table_id
+
+    build, build_b, ops, settings, fp_old, fp_new = _drifted(env, telecom_gate)
+    registry = Registry(settings.storage_root)
+    registry.set_status(registry.add(fp_old, GOOD_CODE, GOOD_TESTS, 0, None, table_id="T01"), "tests_passed")  # pre-drift entry
+    ctx_b, _ = build_b(reply_tests(GOOD_TESTS), code_reply(GOOD_CODE), reply_tests(GOOD_TESTS))
+    assert run_table(ctx_b, "T01", "calls.csv", "data").status == "passed"  # no logical id and no hint: generated fresh
+    ctx_c, _ = build_b(reply_tests(GOOD_TESTS))
+    ctx_c.lineage = {"bronze": {logical_table_id("calls.csv", "data"): fp_old}}
+    ctx_c.registry.set_status(ctx_c.registry.versions(fp_new)[-1], "failed")  # forget the fresh version
+    assert run_table(ctx_c, "T01", "calls.csv", "data").status == "evolved"

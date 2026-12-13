@@ -7,6 +7,7 @@ without any LLM call (generate once, run many).
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -98,7 +99,8 @@ class Registry:
             return False
 
     def add(self, fp: str, code: str, tests: str, attempt: int, parent: int | None, table_id: str = "",
-            status: str = "generated", kind: str = "bronze", contract: str = CONTRACT_VERSION) -> Version:
+            status: str = "generated", kind: str = "bronze", contract: str = CONTRACT_VERSION, logical_id: str = "",
+            mode: str = "generated", parent_fingerprint: str | None = None) -> Version:
         number = (self.versions(fp)[-1].number + 1) if self.versions(fp) else 1
         path = self._dir(fp) / f"v{number}"
         path.mkdir(parents=True, exist_ok=False)
@@ -106,6 +108,7 @@ class Registry:
         (path / "tests.py").write_text(tests, encoding="utf-8")
         meta = {"sha256": sha256_text(code), "tests_sha256": sha256_text(tests), "attempt": attempt, "status": status,
                 "parent_version": parent, "table_id": table_id, "kind": kind, "contract_version": contract,
+                "logical_id": logical_id, "mode": mode, "parent_fingerprint": parent_fingerprint,
                 "created_at": datetime.now(UTC).isoformat(timespec="seconds")}
         (path / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return Version(fp, number, path, meta)
@@ -116,3 +119,46 @@ class Registry:
         meta = {**v.meta, "status": status}
         (v.path / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return Version(v.fingerprint, v.number, v.path, meta)
+
+    def update_meta(self, v: Version, **updates: Any) -> Version:
+        meta = {**v.meta, **updates}
+        (v.path / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return Version(v.fingerprint, v.number, v.path, meta)
+
+    def record_use(self, v: Version, run_id: str, mode: str) -> Version:
+        """How a run obtained this version: ``generated``, ``evolved`` or ``reused`` (meta ``uses``)."""
+        return self.update_meta(v, uses={**(v.meta.get("uses") or {}), run_id: mode})
+
+    def parent_candidate(self, kind: str, logical_id: str, contract: str, exclude_fp: str,
+                         hint_fp: str | None = None) -> Version | None:
+        """The approved version a new schema should EVOLVE from: the version named by ``hint_fp`` (the previous approved
+        run's fingerprint of the same logical table), else the newest approved version of the same kind and logical id
+        and contract. Never a version of ``exclude_fp`` (that is an exact match, handled as reuse)."""
+        if hint_fp and hint_fp != exclude_fp:
+            hinted = self.approved(hint_fp)
+            if hinted is not None and hinted.meta.get("contract_version", contract) == contract:
+                return hinted
+        if not logical_id or not self.root.is_dir():
+            return None
+        found = []
+        for folder in self.root.iterdir():
+            if folder.name == exclude_fp or not folder.is_dir():
+                continue
+            v = self.approved(folder.name)
+            if v and v.meta.get("kind") == kind and v.meta.get("logical_id") == logical_id \
+                    and v.meta.get("contract_version") == contract:
+                found.append(v)
+        return max(found, key=lambda v: (v.meta.get("created_at", ""), v.number), default=None)
+
+    def record_lineage(self, v: Version, baseline_code: str, parent_label: str) -> Version:
+        """Store the unified diff of the code against the version it evolved from (``code.diff``) and its size, and mark the
+        version as evolved from ``parent_label`` (``<fingerprint>/v<N>``), also when heals produced it."""
+        lines = list(difflib.unified_diff(baseline_code.splitlines(), v.code.splitlines(), fromfile=parent_label,
+                                          tofile=f"{v.fingerprint}/v{v.number}", lineterm=""))
+        (v.path / "code.diff").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
+        removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+        parent_fp, _, parent_no = parent_label.rpartition("/v")
+        return self.update_meta(v, mode="evolved", parent_fingerprint=parent_fp,
+                                evolved_from={"fingerprint": parent_fp, "version": int(parent_no)},
+                                diff_lines={"added": added, "removed": removed})

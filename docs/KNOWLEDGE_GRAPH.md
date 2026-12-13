@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-13. Nodes: 148, edges: 202.
+Updated: 2026-12-13. Nodes: 159, edges: 225.
 
 ```mermaid
 flowchart LR
@@ -58,6 +58,10 @@ flowchart LR
     C_GOLD_GATES["codegen/gold_gates.py  schema"]
     C_GOLD_LOOP["codegen/gold_loop.py  GOLD_STAGE of the shared loop"]
     C_GOLD["codegen/gold.py  run_gold"]
+    C_TABLE_IDENTITY["table_identity.py  logical table id = stem without digit-only parts + extension + table; match_tables pairs unique identities"]
+    C_DRIFT["drift.py  deterministic detector; findings COLUMN_RENAMED_CANDIDATE with computed score"]
+    C_DRIFT_PLAN["drift_plan.py  planner in drift mode without LLM; inherits decisions; one DR_T## approval per changed table; DX_T## ignored extra columns; spec v N+1 with parent and spec_diff"]
+    C_LINEAGE["codegen/lineage.py  drift report location; fingerprints of the previous approved run as evolve parent hints"]
   end
   subgraph agents[Agents]
     A_SILVER_AGENTS["Silver Code Generator"]
@@ -91,6 +95,8 @@ flowchart LR
     D_FINDINGS_JSON["data/lake/findings/run_id=*/findings.json"]
     D_DEBUG["data/lake/debug/run_id=*/*_transcript.txt"]
     D_SPEC_JSON["data/lake/spec/run_id=*/pipeline_spec .approved .json"]
+    D_DRIFT_REPORT["data/lake/drift/run_id=*/drift_report.json  mode inherit or full_planning_required or none; findings per table; lineage hints"]
+    D_SPEC_DIFF["data/lake/spec/run_id=*/spec_diff.json  changes between spec version N and N+1"]
   end
   subgraph db_tables[Ops database tables]
     T_PIPELINE_RUN["pipeline_run"]
@@ -258,6 +264,20 @@ flowchart LR
   C_REPORT -->|reads| D_GOLD_RECON
   C_REPORT -->|reads_masked_examples| D_QUARANTINE
   C_REPORT -->|masks_free_text_with| C_MASKING
+  C_DRIFT_PLAN -->|uses| C_DRIFT
+  C_DRIFT -->|pairs_tables_with| C_TABLE_IDENTITY
+  C_DRIFT -->|uses_type_hints| C_INVENTORY
+  C_DRIFT_PLAN -->|maps_ids_between_runs_by_nam| C_INVENTORY
+  C_DRIFT_PLAN -->|builds_spec_version_n_plus_1| C_SPEC
+  C_DRIFT_PLAN -->|finalizes_when_no_approval_n| C_SPEC_APPROVAL
+  C_DRIFT_PLAN -->|one_request_per_changed_tabl| T_APPROVAL
+  C_DRIFT_PLAN -->|computes_parent_fingerprints| C_LINEAGE
+  C_DRIFT_PLAN -->|writes| D_DRIFT_REPORT
+  C_DRIFT_PLAN -->|writes| D_SPEC_DIFF
+  C_DRIFT_PLAN -->|logs_drift_detected_decision| T_AGENT_ACTIONS
+  C_LINEAGE -->|parent_hints_for_evolve| C_BRONZE_LOOP
+  C_LINEAGE -->|parent_hints_for_evolve| C_SILVER_LOOP
+  C_REPORT -->|reads_schema_drift_section| D_DRIFT_REPORT
   style L_LEDGER stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
@@ -340,6 +360,10 @@ Dashed boxes are pending (not built yet).
 | C_GOLD_GATES | codegen/gold_gates.py (schema | done | src/pipelineiq/codegen/gold_gates.py |
 | C_GOLD_LOOP | codegen/gold_loop.py (GOLD_STAGE of the shared loop) | done | src/pipelineiq/codegen/gold_loop.py |
 | C_GOLD | codegen/gold.py (run_gold | done | src/pipelineiq/codegen/gold.py |
+| C_TABLE_IDENTITY | table_identity.py (logical table id = stem without digit-only parts + extension + table; match_tables pairs unique identities) | done | src/pipelineiq/table_identity.py |
+| C_DRIFT | drift.py (deterministic detector; findings COLUMN_RENAMED_CANDIDATE with computed score | done | src/pipelineiq/drift.py |
+| C_DRIFT_PLAN | drift_plan.py (planner in drift mode without LLM; inherits decisions; one DR_T## approval per changed table; DX_T## ignored extra columns; spec v N+1 with parent and spec_diff) | done | src/pipelineiq/drift_plan.py |
+| C_LINEAGE | codegen/lineage.py (drift report location; fingerprints of the previous approved run as evolve parent hints) | done | src/pipelineiq/codegen/lineage.py |
 
 ## Agents
 
@@ -389,6 +413,8 @@ Dashed boxes are pending (not built yet).
 | D_FINDINGS_JSON | data/lake/findings/run_id=*/findings.json |  |  |
 | D_DEBUG | data/lake/debug/run_id=*/*_transcript.txt |  |  |
 | D_SPEC_JSON | data/lake/spec/run_id=*/pipeline_spec(.approved).json |  |  |
+| D_DRIFT_REPORT | data/lake/drift/run_id=*/drift_report.json (mode inherit or full_planning_required or none; findings per table; lineage hints) |  |  |
+| D_SPEC_DIFF | data/lake/spec/run_id=*/spec_diff.json (changes between spec version N and N+1) |  |  |
 
 ## Ops database tables
 
@@ -408,7 +434,7 @@ Dashed boxes are pending (not built yet).
 |---|---|---|---|
 | S_RUN_SILVER | scripts/pipeline/run_silver.py (approved spec + green Bronze -> Silver + quarantine |  |  |
 | S_RUN_EVALUATION | run_evaluation.py <run_id> | done | scripts/pipeline/run_evaluation.py |
-| DAG_PIPELINEIQ | dags/pipelineiq_dag.py (landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom | done |  |
+| DAG_PIPELINEIQ | dags/pipelineiq_dag.py (landing_and_profile -> drift_check -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom | done |  |
 | DAG_DEV_EVALUATION | dags/pipelineiq_dev_evaluation_dag.py (DEV ONLY | done |  |
 | S_BUILD_RUN_REPORT | scripts/pipeline/build_run_report.py (lake + ops DB + reconciliation files -> report.html | done |  |
 | S_RUN_GOLD | scripts/pipeline/run_gold.py (approved spec + green Bronze + green Silver -> Gold |  |  |
@@ -424,6 +450,8 @@ Dashed boxes are pending (not built yet).
 | S_SEED_VAULT | scripts/vault/seed_llm_secret.sh |  |  |
 | S_TEST_LLM | scripts/llm/test_llm.py |  |  |
 | S_RENDER_KG | scripts/dev/render_knowledge_graph.py |  |  |
+| S_RUN_DRIFT | scripts/pipeline/run_drift.py (detect drift | done |  |
+| S_MAKE_DRIFT_DELIVERY | scripts/demo/make_drift_delivery.py (demo delivery with a renamed column | done |  |
 
 ## External services
 
@@ -456,6 +484,8 @@ Dashed boxes are pending (not built yet).
 | DEC_TRUSTED_STATIC | Pack-authored static text (domain brief |  |  |
 | DEC_DEV_VAULT | Dev-mode Vault |  |  |
 | DEC_COPILOT_VS_RUNTIME | Copilot/Claude build the project; runtime agents live in PipelineIQ code |  |  |
+| DEC_EVOLVE_FROM_PARENT | Registry lookup = exact fingerprint reuse |  |  |
+| DEC_DRIFT_DETERMINISTIC | Drift detection |  |  |
 
 ## Build steps
 
@@ -469,3 +499,4 @@ Dashed boxes are pending (not built yet).
 | STEP_6 | Step 6 policy and flag semantics | done | 6d fixed date handling after real runs; full real Silver run pending |
 | STEP_7 | Step 7 ledger evaluator gold DAG UI | pending |  |
 | STEP_9 | Step 9 Airflow DAG | done | built and tested; first real DAG run pending |
+| STEP_10 | Step 10 schema drift detection and self-healing evolution | built | fake-LLM tested; first real drift run pending |

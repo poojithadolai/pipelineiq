@@ -16,6 +16,7 @@ from typing import Any
 
 import pyarrow.parquet as pq
 
+from pipelineiq.codegen.lineage import DRIFT_REPORT, drift_dir
 from pipelineiq.codegen.registry import Registry
 from pipelineiq.confidence import POINT_IN_TIME_NOTE
 from pipelineiq.settings import Settings
@@ -84,7 +85,7 @@ def generation_windows(actions: list[Mapping[str, Any]]) -> list[dict[str, Any]]
         if not stage:
             continue
         detail = a["detail"] or {}
-        if a["action"] in ("generate_code", "registry_reuse"):
+        if a["action"] in ("generate_code", "registry_reuse", "evolve_start"):
             last_fp[(stage, _unit(detail))] = str(detail.get("fingerprint"))
         if not _terminal(a["action"]):
             continue
@@ -129,7 +130,7 @@ def code_versions(actions: list[Mapping[str, Any]], recon: Mapping[str, Mapping[
         if not stage:
             continue
         detail = a["detail"] or {}
-        if a["action"] in ("generate_code", "registry_reuse"):
+        if a["action"] in ("generate_code", "registry_reuse", "evolve_start"):
             last_fp[(stage, _unit(detail))] = str(detail.get("fingerprint"))
         if a["action"].endswith("_written"):
             latest[(stage, _unit(detail))] = {**detail, "fingerprint": last_fp.get((stage, _unit(detail)))}
@@ -219,6 +220,65 @@ def human_decisions(requests: list[Mapping[str, Any]], spec: Mapping[str, Any] |
     return {"log": log, "auto_accepted": auto}
 
 
+def _finding_text(f: Mapping[str, Any]) -> str:
+    kind = f["type"]
+    if kind == "COLUMN_RENAMED_CANDIDATE":
+        return f"{f['from']} -> {f['to']} (score {f['score']}, {f['type_hint']})"
+    if kind in ("TYPE_CHANGED", "FORMAT_CHANGED"):
+        return f"{f['column']}: {f['from']} -> {f['to']}"
+    if kind == "ROWCOUNT_CHANGED":
+        return f"rows {f['from']} -> {f['to']}"
+    return str(f.get("column"))
+
+
+def drift_section(settings: Settings, ops: Any, run_id: str, actions: list[Mapping[str, Any]],
+                  versions: list[dict[str, Any]], spec: Mapping[str, Any] | None, mask: Mask) -> dict[str, Any] | None:
+    """Findings, the approval, inherited vs changed decisions, the code evolution (diff size, tokens) against what a
+    fresh generation of the same code cost in the previous run. None when the run has no drift report."""
+    report = _json(drift_dir(settings, run_id) / DRIFT_REPORT)
+    if report is None:
+        return None
+    out: dict[str, Any] = {"mode": report["mode"], "previous_run": report.get("previous_run_id"),
+                           "note": report.get("reason") or "; ".join(report.get("problems") or []), "findings": [],
+                           "decisions": {}, "evolution": [], "spec_version": (spec or {}).get("version"),
+                           "parent": (spec or {}).get("parent")}
+    for t in report.get("tables", []):
+        out["findings"] += [{"table": t["current"]["table"], "file": t["current"]["source_file"], "type": f["type"],
+                             "detail": _finding_text(f), "approval": f["requires_approval"]} for f in t["findings"]]
+    if report["mode"] != "inherit" or spec is None:
+        return out
+    diff = _json(_layer(settings, "spec", run_id) / "spec_diff.json") or {}
+    d = diff.get("decisions", {})
+    requests = {r["decision_id"]: r for r in ops.list_approval_requests(settings.ops_db_dsn, run_id)}
+    out["decisions"] = {
+        "inherited": len(d.get("inherited", [])), "new": d.get("new", []),
+        "changed": [{"id": x["id"], "summary": mask(x["summary"]), "status": (requests.get(x["id"]) or {}).get("status", x["status"]),
+                     "tier": x["tier"], "by": (requests.get(x["id"]) or {}).get("decided_by"),
+                     "at": (requests.get(x["id"]) or {}).get("decided_at")}
+                    for x in spec["decisions"] if x["approval_required"]]}
+    out["spec_diff"] = diff.get("tables", [])
+    windows = generation_windows(actions)
+    previous = generation_windows(ops.list_agent_actions(settings.ops_db_dsn, report["previous_run_id"]))
+    registry = Registry(settings.storage_root)
+    for v in versions:
+        start = next((a["detail"] for a in actions if LOOP_AGENTS.get(a["agent"]) == v["stage"] and a["action"] == "evolve_start"
+                      and (a["detail"] or {}).get("fingerprint") == v["fingerprint"]), None)
+        if start is None:
+            continue
+        held = next((x for x in registry.versions(str(v["fingerprint"])) if x.number == v["version"]), None)
+        spent = next((w for w in reversed(windows) if (w["stage"], w["unit"], w["version"], w["fingerprint"]) ==
+                      (v["stage"], v["unit"], v["version"], v["fingerprint"])), None)
+        fresh = next((w for w in reversed(previous) if (w["stage"], w["fingerprint"]) == (v["stage"], start["parent_fingerprint"])), None)
+        fell_back = any(a["action"] == "evolution_failed_fallback" and (a["detail"] or {}).get("table_id", (a["detail"] or {}).get("entity")) == v["unit"]
+                        for a in actions)
+        out["evolution"].append({
+            "stage": v["stage"], "unit": v["unit"], "parent": f"{start['parent_fingerprint'][:8]}/v{start['parent_version']}",
+            "version": v["version"], "heals": v["attempts"], "mode": "generated (evolution failed)" if fell_back else "evolved",
+            "diff": (held.meta.get("diff_lines") if held else None), "tokens": spent["tokens"] if spent else None,
+            "fresh_estimate": fresh["tokens"] if fresh else None})
+    return out
+
+
 def collect(settings: Settings, ops: Any, run_id: str, mask: Mask) -> dict[str, Any]:
     """Everything the report shows, read from the lake, the ops database and the reconciliation files."""
     dsn = settings.ops_db_dsn
@@ -239,6 +299,7 @@ def collect(settings: Settings, ops: Any, run_id: str, mask: Mask) -> dict[str, 
         "quarantine": quarantine_examples(settings, run_id, mask),
         "flags": silver.get("flags") or {},
         "decisions": human_decisions(ops.list_approval_requests(dsn, run_id), spec, mask),
+        "drift": drift_section(settings, ops, run_id, actions, versions, spec, mask),
     }
 
 
@@ -349,6 +410,40 @@ def render_html(d: Mapping[str, Any]) -> str:
         for e in examples:
             add(f'<p><code>{escape(e["record_ref"])}</code> <span class="mute">rules {escape(e["rules"])}</span></p>'
                 f'<pre>{escape(e["raw"])}</pre>')
+
+    dr = d.get("drift")
+    add("<h2>Schema drift</h2>")
+    if dr is None:
+        add('<p class="mute">no drift analysis for this run</p>')
+    else:
+        add(f"<p>mode <b>{escape(dr['mode'])}</b> · previous approved run {escape(str(dr['previous_run'] or '-'))}"
+            + (f" · spec version {dr['spec_version']} (parent {escape(str((dr['parent'] or {}).get('run_id')))} "
+               f"v{(dr['parent'] or {}).get('version')})" if dr["spec_version"] else "") + "</p>")
+        if dr["note"]:
+            add(f'<p class="mute">{escape(dr["note"])}</p>')
+        add("<h3>Findings</h3>" + _table(["table", "finding", "detail", "needs approval"], [
+            [f["table"], f["type"], f["detail"], "yes" if f["approval"] else "no"] for f in dr["findings"]]))
+        dec = dr["decisions"]
+        if dec:
+            add(f"<h3>Decisions</h3><p>{dec['inherited']} inherited unchanged from the previous spec (no re-approval); "
+                f"new: {escape(', '.join(dec['new']) or 'none')}.</p>")
+            add(_table(["decision", "summary", "status", "confidence", "by", "at"], [
+                [c["id"], c["summary"], c["status"], c["tier"], c["by"], c["at"]] for c in dec["changed"]]))
+            add("<h3>Spec diff</h3>" + _table(["table", "mapping changes", "columns added", "columns removed"], [
+                [t["table_id"], "; ".join(f"{m['field']}: {m['from']} -> {m['to']}" for m in t["mappings_changed"]) or "-",
+                 ", ".join(t["columns_added"]) or "-", ", ".join(t["columns_removed"]) or "-"]
+                for t in dr.get("spec_diff", []) if t["mappings_changed"] or t["columns_added"] or t["columns_removed"]]))
+        ev = dr["evolution"]
+        add("<h3>Code evolution</h3>" + _table(["stage", "unit", "evolved from", "version", "heals", "lines changed", "tokens spent",
+                                                "fresh generation (previous run)"], [
+            [e["stage"], e["unit"], e["parent"], e["version"], e["heals"],
+             "-" if not e["diff"] else f"+{e['diff']['added']} / -{e['diff']['removed']}", e["tokens"], e["fresh_estimate"]]
+            for e in ev], {3, 4, 6, 7}))
+        if ev:
+            spent = sum(e["tokens"] or 0 for e in ev)
+            fresh = sum(e["fresh_estimate"] or 0 for e in ev)
+            add(f'<p class="mute">tokens spent on evolution {_fmt(spent)} vs {_fmt(fresh)} that generating the same code '
+                "fresh cost in the previous run; code diffs are stored next to each version in the registry (code.diff)</p>")
 
     add("<h2>Flags</h2>" + _table(["flag", "records"], [[f, n] for f, n in sorted(d["flags"].items())], {1}))
 

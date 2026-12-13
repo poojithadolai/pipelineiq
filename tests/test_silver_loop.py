@@ -272,3 +272,65 @@ def test_swapping_the_rule_pack_changes_the_behaviour_without_touching_src(env, 
     res = run_entity(ctx, plans["call_record"], inputs, {"subscriber": env.known})
     assert res.status == "passed" and (res.silver_rows, res.quarantine_rows) == (11, 13)  # was (22, 2)
     assert RUN_CTX["run_id"] == "run_t"
+
+
+# ---- evolution: a changed plan starts from the previous approved version ------------------------------------------
+
+def _changed_plan(env):
+    """The same entity under a different plan (one rule fewer), so its fingerprint differs from the first run's."""
+    pack = load_rule_pack(env.settings.project_root / "rulepacks" / "telecom_min")
+    plans = build_silver_plans(telecom_spec(rules=("duration_present", "duration_non_negative")), pack, env.profile)
+    assert plan_fingerprint(plans["call_record"]) != plan_fingerprint(env.plans["call_record"])
+    return plans["call_record"]
+
+
+def test_a_changed_plan_evolves_the_previous_code_with_new_blind_tests(env) -> None:
+    ctx, _, first = run_calls(env, code_reply(samples.GOOD_CODE), reply_tests(samples.GOOD_TESTS))
+    plan = _changed_plan(env)
+    ctx2, fake = env.build(reply_tests(samples.GOOD_TESTS))
+    res = run_entity(ctx2, plan, env.inputs["call_record"], {"subscriber": env.known})
+    assert res.status == "evolved" and res.llm_calls == 1 and res.attempts == 0
+    assert "def _timestamps" not in fake.calls[0]["input"]  # the test generator never sees code
+    actions = [a for _, a, _, _ in env.ops.actions]
+    assert actions.count("generate_code") == 1 and "evolve_start" in actions
+    version = ctx2.registry.approved(plan_fingerprint(plan))
+    assert version.meta["mode"] == "evolved" and version.meta["parent_fingerprint"] == plan_fingerprint(env.plans["call_record"])
+    assert version.meta["logical_id"] == "call_record" and version.meta["uses"] == {"run_t": "evolved"}
+    assert (version.path / "code.diff").is_file()
+
+    def no_llm() -> GuardedLLM:
+        raise AssertionError("no LLM call is allowed on a registry hit")
+
+    again = SilverContext(env.settings, "run_t", env.profile, no_llm, env.ops, Registry(env.settings.storage_root))
+    assert run_entity(again, plan, env.inputs["call_record"], {"subscriber": env.known}).status == "reused"
+
+
+def test_silver_evolution_heals_the_previous_code(env) -> None:
+    ctx, _, _ = run_calls(env, code_reply(samples.GOOD_CODE), reply_tests(samples.GOOD_TESTS))
+    plan = _changed_plan(env)
+    parent = ctx.registry.approved(plan_fingerprint(env.plans["call_record"]))
+    ctx.registry.set_status(ctx.registry.add(plan_fingerprint(env.plans["call_record"]), samples.DROPS_A_RECORD, samples.GOOD_TESTS, 0,
+                                             None, table_id="call_record", kind="silver", logical_id="call_record"), "tests_passed")
+    assert ctx.registry.approved(plan_fingerprint(env.plans["call_record"])).number == parent.number + 1
+    ctx2, fake = env.build(reply_tests(samples.GOOD_TESTS), code_reply(samples.GOOD_CODE))
+    res = run_entity(ctx2, plan, env.inputs["call_record"], {"subscriber": env.known})
+    assert res.status == "evolved" and res.attempts == 1 and res.llm_calls == 2
+    assert "Platform gate failures" in fake.calls[1]["input"]
+    meta = ctx2.registry.approved(plan_fingerprint(plan)).meta
+    assert meta["mode"] == "evolved" and meta["diff_lines"]["added"] + meta["diff_lines"]["removed"] > 0
+
+
+def test_failed_silver_evolution_falls_back_to_fresh_generation(env) -> None:
+    ctx, _, _ = run_calls(env, code_reply(samples.GOOD_CODE), reply_tests(samples.GOOD_TESTS))
+    plan = _changed_plan(env)
+    fp_old = plan_fingerprint(env.plans["call_record"])
+    ctx.registry.set_status(ctx.registry.add(fp_old, samples.DROPS_A_RECORD, samples.GOOD_TESTS, 0, None, table_id="call_record",
+                                             kind="silver", logical_id="call_record"), "tests_passed")
+    bad = code_reply(samples.DROPS_A_RECORD)
+    ctx2, _ = env.build(reply_tests(samples.GOOD_TESTS), bad, bad, bad, code_reply(samples.GOOD_CODE))
+    res = run_entity(ctx2, plan, env.inputs["call_record"], {"subscriber": env.known})
+    assert res.status == "passed" and res.attempts == 0 and res.llm_calls == 5
+    actions = [a for _, a, _, _ in env.ops.actions]
+    assert actions.count("heal") == MAX_HEAL and "evolution_failed_fallback" in actions
+    meta = ctx2.registry.approved(plan_fingerprint(plan)).meta
+    assert meta["mode"] == "generated" and meta["parent_fingerprint"] is None

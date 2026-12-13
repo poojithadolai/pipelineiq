@@ -18,7 +18,7 @@ from pipelineiq.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = "run_gate"
-PRODUCTION_ORDER = ["landing_and_profile", "profiler_agent", "planner", "approval_gate", "bronze", "silver", "gold",
+PRODUCTION_ORDER = ["landing_and_profile", "drift_check", "profiler_agent", "planner", "approval_gate", "bronze", "silver", "gold",
                     "run_report"]
 
 
@@ -40,7 +40,7 @@ def test_production_dag_imports_with_the_stages_in_order() -> None:
     for earlier, later in zip(PRODUCTION_ORDER, PRODUCTION_ORDER[1:], strict=False):
         assert earlier in dag.task_dict[later].upstream_task_ids, f"{later} must follow {earlier}"
     # the chain is linear: downstream-only stages hang off exactly their predecessor (plus the XCom source, landing)
-    for task_id in ("silver", "gold", "run_report", "profiler_agent", "planner"):
+    for task_id in ("silver", "gold", "run_report", "drift_check", "profiler_agent", "planner"):
         assert len(dag.task_dict[task_id].upstream_task_ids) == 1
     assert dag.task_dict["approval_gate"].mode == "reschedule" and dag.task_dict["approval_gate"].timeout > 0
 
@@ -193,3 +193,46 @@ def test_dag_profiler_and_planner_tasks_use_the_skip_rule_and_pass_the_run_id_th
     for task_id in ("profiler_agent", "planner"):
         assert module.dag.task_dict[task_id].python_callable(pipelineiq_run_id=RUN) == RUN
     assert not marker.exists()
+
+
+def _draft_with_parent(settings: Settings, parent: str) -> None:
+    import json
+
+    path = settings.storage_root / "spec" / f"run_id={RUN}" / "pipeline_spec.json"
+    path.write_text(json.dumps({"run_id": RUN, "parent": {"run_id": parent, "version": 1, "content_hash": "x"}}))
+
+
+def test_drift_stage_runs_without_a_spec_and_skips_on_resume(tmp_path: Path) -> None:
+    from pipelineiq.orchestration import run_drift_unless_approved
+
+    settings, _ = _project(tmp_path, approved=False)
+    (settings.storage_root / "spec" / f"run_id={RUN}" / "pipeline_spec.json").unlink()
+    (settings.project_root / "scripts" / "pipeline" / "run_drift.py").write_text(
+        "import sys, pathlib\npathlib.Path(sys.argv[0]).with_name('drift_ran').write_text(sys.argv[1])\n")
+    lines: list[str] = []
+    assert run_drift_unless_approved(settings, RUN, emit=lines.append) == RUN
+    assert (settings.project_root / "scripts" / "pipeline" / "drift_ran").read_text() == RUN
+    (settings.project_root / "scripts" / "pipeline" / "drift_ran").unlink()
+    _draft_with_parent(settings, "run_before")  # an inherited draft is not planned a second time
+    assert run_drift_unless_approved(settings, RUN, emit=lines.append) == RUN
+    assert not (settings.project_root / "scripts" / "pipeline" / "drift_ran").exists()
+    assert "already planned in drift mode from run_before" in lines[-1]
+
+
+def test_drift_stage_skips_when_the_spec_is_approved(tmp_path: Path) -> None:
+    from pipelineiq.orchestration import run_drift_unless_approved
+
+    settings, marker = _project(tmp_path, approved=True)
+    lines: list[str] = []
+    assert run_drift_unless_approved(settings, RUN, emit=lines.append) == RUN
+    assert lines == [f"skipped: approved spec exists for {RUN}"] and not marker.exists()
+
+
+def test_inherited_draft_skips_profiler_and_planner(tmp_path: Path) -> None:
+    from pipelineiq.orchestration import run_stage_unless_approved
+
+    settings, marker = _project(tmp_path, approved=False)
+    _draft_with_parent(settings, "run_before")
+    lines: list[str] = []
+    assert run_stage_unless_approved(settings, "agent.py", RUN, emit=lines.append) == RUN
+    assert lines == [f"skipped: spec of {RUN} was inherited from run_before in drift mode"] and not marker.exists()

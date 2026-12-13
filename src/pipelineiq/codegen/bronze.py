@@ -12,8 +12,9 @@ import pyarrow.parquet as pq
 
 from pipelineiq.agents.planner_agent import spec_path
 from pipelineiq.agents.profiler_agent import load_profile
-from pipelineiq.codegen.bronze_loop import BronzeContext, TableResult, run_table
+from pipelineiq.codegen.bronze_loop import OK_STATUSES, BronzeContext, TableResult, run_table
 from pipelineiq.codegen.landed import landed_facts
+from pipelineiq.codegen.lineage import load_lineage
 from pipelineiq.codegen.registry import Registry
 from pipelineiq.guarded_llm import GuardedLLM
 from pipelineiq.landing import landed_files
@@ -53,7 +54,7 @@ class BronzeResult:
 
     @property
     def ok(self) -> bool:
-        return all(t.status in ("passed", "reused") for t in self.tables) and self.reconciliation["status"] == "ok"
+        return all(t.status in OK_STATUSES for t in self.tables) and self.reconciliation["status"] == "ok"
 
     @property
     def tokens(self) -> int:
@@ -113,7 +114,8 @@ def run_bronze(
     spec = load_approved_spec(settings, run_id)
     profile = load_profile(settings, run_id)
     inventory = Inventory(profile)
-    ctx = BronzeContext(settings, run_id, profile, llm_factory, ops, Registry(settings.storage_root), on_step)
+    ctx = BronzeContext(settings, run_id, profile, llm_factory, ops, Registry(settings.storage_root), on_step,
+                        lineage=load_lineage(settings, run_id))
     results: list[TableResult] = []
     for source in spec["sources"]:
         entry = inventory.table_by_id.get(source["table_id"])

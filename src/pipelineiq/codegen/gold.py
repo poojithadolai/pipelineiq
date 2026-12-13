@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 
 from pipelineiq.agents.profiler_agent import load_profile
 from pipelineiq.codegen.bronze import load_approved_spec
+from pipelineiq.codegen.bronze_loop import OK_STATUSES
 from pipelineiq.codegen.gold_contract import COMPLETE, EXPECTED, PRESENT, PRICED, QUARANTINE_INPUT_SUFFIX, REASON_COLUMN
 from pipelineiq.codegen.gold_gates import close
 from pipelineiq.codegen.gold_grid import build_grid
@@ -52,7 +53,7 @@ class GoldResult:
 
     @property
     def ok(self) -> bool:
-        return all(o.status in ("passed", "reused") for o in self.outputs) and self.reconciliation["status"] == "ok"
+        return all(o.status in OK_STATUSES for o in self.outputs) and self.reconciliation["status"] == "ok"
 
     @property
     def tokens(self) -> int:
@@ -220,6 +221,6 @@ def run_gold(
     ops.log_agent_action(settings.ops_db_dsn, run_id, AGENT, "reconciliation",
                          {k: reconciliation[k] for k in ("status", "silver_total", "expected_slots", "present_slots",
                                                          "missing_slots")}, reconciliation["status"])
-    if reconciliation["problems"] and all(r.status in ("passed", "reused") for r in results):
+    if reconciliation["problems"] and all(r.status in OK_STATUSES for r in results):
         raise GoldReconciliationError("Gold reconciliation broken: " + "; ".join(reconciliation["problems"][:5]))
     return GoldResult(run_id, results, reconciliation, path)

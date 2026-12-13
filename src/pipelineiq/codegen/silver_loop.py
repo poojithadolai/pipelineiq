@@ -25,7 +25,7 @@ import pyarrow.parquet as pq
 
 from pipelineiq.agents.silver_agents import SilverCodeGeneratorAgent, SilverHealerAgent, SilverTestGeneratorAgent
 from pipelineiq.codegen import sandbox
-from pipelineiq.codegen.bronze_loop import MAX_HEAL, TEST_ATTEMPTS, _agent_run, _Tally
+from pipelineiq.codegen.bronze_loop import MAX_HEAL, OK_STATUSES, TEST_ATTEMPTS, _agent_run, _Tally
 from pipelineiq.codegen.registry import Registry, Version
 from pipelineiq.codegen.silver_contract import SILVER_CONTRACT_VERSION
 from pipelineiq.codegen.silver_gates import determinism_problems, mutated_bundle, output_problems
@@ -40,7 +40,7 @@ AGENT = "silver_loop"
 @dataclass
 class EntityResult:
     entity: str
-    status: str  # passed | reused | failed | skipped
+    status: str  # passed | reused | evolved | failed | skipped
     attempts: int = 0  # heal attempts used
     input_rows: int = 0
     silver_rows: int = 0
@@ -66,6 +66,7 @@ class SilverContext:
     registry: Registry
     on_step: Callable[[dict[str, Any]], None] | None = None
     agent: str = AGENT
+    lineage: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # kind -> logical id -> parent fingerprint
     _llm: GuardedLLM | None = field(default=None, repr=False)
 
     def llm(self) -> GuardedLLM:
@@ -225,9 +226,10 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
         path.unlink(missing_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    def register(code: str, tests: str, attempt: int, parent: int | None) -> Version:
+    def register(code: str, tests: str, attempt: int, parent: int | None, mode: str = "generated",
+                 parent_fp: str | None = None) -> Version:
         return ctx.registry.add(fp, code, tests, attempt=attempt, parent=parent, table_id=entity, kind=stage.name,
-                                contract=stage.contract_version)
+                                contract=stage.contract_version, logical_id=entity, mode=mode, parent_fingerprint=parent_fp)
 
     with tempfile.TemporaryDirectory(prefix=f"pipelineiq_{stage.name}_") as tmp:
         work = Path(tmp)
@@ -239,52 +241,76 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
         signatures: list[str | None] = []  # failure signature after each heal
         retested = False  # tests regenerated once because two heals hit the same failure
         diagnosis = ""
+        baseline: str | None = None  # code of the version this one evolves from (None: generated or reused)
+        baseline_label = ""
+        mode = "reused" if reused else "generated"
         try:
             if version is not None:
                 code, tests = version.code, version.tests
                 ctx.log("registry_reuse", {"entity": entity, "fingerprint": fp, "version": version.number}, "ok")
             else:
-                code = _agent_run(ctx, stage.code_agent, llm_context, tally).code
-                ctx.log("generate_code", {"entity": entity, "fingerprint": fp}, "ok")
+                parent = ctx.registry.parent_candidate(stage.name, entity, stage.contract_version, fp,
+                                                       (ctx.lineage.get(stage.name) or {}).get(entity))
+                if parent is not None:  # EVOLVE: the previous approved code is the baseline, tests are new and blind
+                    baseline, baseline_label, mode = parent.code, f"{parent.fingerprint}/v{parent.number}", "evolved"
+                    code = baseline
+                    ctx.log("evolve_start", {"entity": entity, "fingerprint": fp, "parent_fingerprint": parent.fingerprint,
+                                             "parent_version": parent.number}, "ok")
+                else:
+                    code = _agent_run(ctx, stage.code_agent, llm_context, tally).code
+                    ctx.log("generate_code", {"entity": entity, "fingerprint": fp}, "ok")
                 tests = _agent_run(ctx, stage.test_agent, llm_context, tally).tests
                 ctx.log("generate_tests", {"entity": entity}, "ok")
-                version = register(code, tests, 0, None)
-            while True:
-                diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
-                while diagnosis and res.attempts < MAX_HEAL:
-                    res.attempts += 1
-                    ctx.log("heal", {"entity": entity, "attempt": res.attempts, "diagnosis": diagnosis[:500]}, "retry")
-                    code = _agent_run(ctx, stage.healer_agent, {**llm_context, "code": code, "diagnosis": diagnosis,
-                                                                "attempt": res.attempts}, tally).code
-                    version = register(code, tests, res.attempts, version.number if version else None)
+                version = register(code, tests, 0, parent.number if parent else None, mode,
+                                   parent.fingerprint if parent else None)
+            while True:  # at most two rounds: the evolution, then (only if it failed) a fresh generation
+                while True:
                     diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
-                    signatures.append(failure_signature(diagnosis))
-                    if not retested and signatures[-1] and signatures[-2:] == [signatures[-1]] * 2:
-                        # different code, same failing assertion twice: suspect the test, not the code
-                        retested = True
-                        ctx.log("same_failure_twice", {"entity": entity, "attempt": res.attempts,
-                                                       "signature": signatures[-1][:500]}, "regenerate_tests")
-                        feedback = ("The same test failed with the same assertion against two different versions of "
-                                    "the transform. Re-check that test against the contract and the plan (it may "
-                                    f"expect something the contract does not say). Failure:\n{diagnosis[:2000]}")
-                        tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": feedback}, tally).tests
-                        version = register(code, tests, res.attempts, version.number)
-                        fresh = True  # new tests: the mutation check applies to them
+                    while diagnosis and res.attempts < MAX_HEAL:
+                        res.attempts += 1
+                        ctx.log("heal", {"entity": entity, "attempt": res.attempts, "diagnosis": diagnosis[:500]}, "retry")
+                        code = _agent_run(ctx, stage.healer_agent, {**llm_context, "code": code, "diagnosis": diagnosis,
+                                                                    "attempt": res.attempts}, tally).code
+                        version = register(code, tests, res.attempts, version.number if version else None)
                         diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
-                        ctx.log("tests_regenerated", {"entity": entity, "attempt": res.attempts,
-                                                      "passed": not diagnosis}, "ok" if not diagnosis else "retry")
-                weak = "" if diagnosis or not fresh else stage.weak_tests(tests, bundle, work)
-                if not weak:
-                    break
-                ctx.log("tests_too_weak", {"entity": entity, "regeneration": regenerations + 1}, "retry")
-                if regenerations + 1 >= TEST_ATTEMPTS:
-                    diagnosis = weak
-                    res.tokens, res.llm_calls = tally.tokens, tally.calls
+                        signatures.append(failure_signature(diagnosis))
+                        if not retested and signatures[-1] and signatures[-2:] == [signatures[-1]] * 2:
+                            # different code, same failing assertion twice: suspect the test, not the code
+                            retested = True
+                            ctx.log("same_failure_twice", {"entity": entity, "attempt": res.attempts,
+                                                           "signature": signatures[-1][:500]}, "regenerate_tests")
+                            feedback = ("The same test failed with the same assertion against two different versions of "
+                                        "the transform. Re-check that test against the contract and the plan (it may "
+                                        f"expect something the contract does not say). Failure:\n{diagnosis[:2000]}")
+                            tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": feedback}, tally).tests
+                            version = register(code, tests, res.attempts, version.number)
+                            fresh = True  # new tests: the mutation check applies to them
+                            diagnosis = stage.evaluate(code, tests, bundle, plan, inputs)
+                            ctx.log("tests_regenerated", {"entity": entity, "attempt": res.attempts,
+                                                          "passed": not diagnosis}, "ok" if not diagnosis else "retry")
+                    weak = "" if diagnosis or not fresh else stage.weak_tests(tests, bundle, work)
+                    if not weak:
+                        break
+                    ctx.log("tests_too_weak", {"entity": entity, "regeneration": regenerations + 1}, "retry")
+                    if regenerations + 1 >= TEST_ATTEMPTS:
+                        diagnosis = weak
+                        res.tokens, res.llm_calls = tally.tokens, tally.calls
+                        ctx.registry.set_status(version, "failed")
+                        return _fail(ctx, res, "generated tests are too weak", weak, stage)
+                    regenerations += 1
+                    tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": weak}, tally).tests
+                    version = register(code, tests, res.attempts, version.number)
+                if diagnosis and baseline is not None:
+                    # evolution failed after its heals: fall back to a fresh generation (same new tests)
                     ctx.registry.set_status(version, "failed")
-                    return _fail(ctx, res, "generated tests are too weak", weak, stage)
-                regenerations += 1
-                tests = _agent_run(ctx, stage.test_agent, {**llm_context, "feedback": weak}, tally).tests
-                version = register(code, tests, res.attempts, version.number)
+                    ctx.log("evolution_failed_fallback", {"entity": entity, "attempts": res.attempts,
+                                                          "diagnosis": diagnosis[:500]}, "retry")
+                    baseline, mode, res.attempts, signatures, retested = None, "generated", 0, [], False
+                    code = _agent_run(ctx, stage.code_agent, llm_context, tally).code
+                    ctx.log("generate_code", {"entity": entity, "fingerprint": fp}, "ok")
+                    version = register(code, tests, 0, None)
+                    continue
+                break
         except AgentOutputError as exc:
             res.tokens, res.llm_calls = tally.tokens, tally.calls
             return _fail(ctx, res, "an agent could not produce valid output", str(exc), stage)
@@ -295,14 +321,18 @@ def run_entity(ctx: SilverContext, plan: Mapping[str, Any], inputs: Mapping[str,
             if version is not None:
                 ctx.registry.set_status(version, "failed")
             return _fail(ctx, res, f"still failing after {res.attempts} heal attempts", diagnosis, stage)
-        ctx.registry.set_status(version, "tests_passed")
+        version = ctx.registry.set_status(version, "tests_passed")
+        if baseline is not None:
+            version = ctx.registry.record_lineage(version, baseline, baseline_label)
         for name, path in final.items():
             shutil.copyfile(bundle / f"{name}.parquet", path)
             res.outputs[name] = path
             res.output_rows[name] = pq.read_metadata(path).num_rows
         res.silver_path, res.quarantine_path = final.get("silver"), final.get("quarantine")
         res.silver_rows, res.quarantine_rows = res.output_rows.get("silver", 0), res.output_rows.get("quarantine", 0)
-        res.status = "reused" if reused and res.attempts == 0 and not retested else "passed"
+        res.status = "reused" if reused and res.attempts == 0 and not retested else (
+            "evolved" if baseline is not None else "passed")
+        ctx.registry.record_use(version, ctx.run_id, "reused" if res.status == "reused" else mode)
         close_stale_gate(ctx, entity, stage.gate_prefix)
         ctx.log(f"{stage.name}_written", {"entity": entity, **{f"{k}_rows": v for k, v in res.output_rows.items()},
                                           "version": res.version, "attempts": res.attempts,

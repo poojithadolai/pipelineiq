@@ -6,6 +6,7 @@ script with the run id, reports whether the human approval gate is open, and tel
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -45,14 +46,45 @@ def run_script(settings: Settings, script: str, *args: str, emit: Callable[[str]
     return "".join(lines)
 
 
+def inherited_parent(settings: Settings, run_id: str) -> str | None:
+    """The run whose approved spec the drift stage inherited into this run's draft spec (None: not drift-planned)."""
+    path = run_dir(settings, "spec", run_id) / DRAFT_SPEC
+    if not path.is_file():
+        return None
+    try:
+        parent = json.loads(path.read_text(encoding="utf-8")).get("parent")
+    except (ValueError, AttributeError):
+        return None
+    return parent.get("run_id") if isinstance(parent, dict) else None
+
+
 def run_stage_unless_approved(settings: Settings, script: str, run_id: str,
                               emit: Callable[[str], None] = print) -> str:
-    """Run an LLM stage (profiler agent, planner) for ``run_id`` unless the run already has an approved spec: then do
-    nothing at all (no LLM call, no file touched), say so and pass the run id through."""
+    """Run an LLM stage (profiler agent, planner) for ``run_id`` unless it is not needed: the run already has an approved
+    spec, or the drift stage already planned its spec by inheritance. Then do nothing at all (no LLM call, no file
+    touched), say so and pass the run id through."""
     if has_approved_spec(settings, run_id):
         emit(f"skipped: approved spec exists for {run_id}")
         return run_id
+    parent = inherited_parent(settings, run_id)
+    if parent:
+        emit(f"skipped: spec of {run_id} was inherited from {parent} in drift mode")
+        return run_id
     run_script(settings, script, run_id, emit=emit)
+    return run_id
+
+
+def run_drift_unless_approved(settings: Settings, run_id: str, emit: Callable[[str], None] = print) -> str:
+    """The drift stage (deterministic, no LLM): skipped when the run already has an approved spec or an inherited draft
+    (resume): running it again would reopen approval requests that were already decided."""
+    if has_approved_spec(settings, run_id):
+        emit(f"skipped: approved spec exists for {run_id}")
+        return run_id
+    parent = inherited_parent(settings, run_id)
+    if parent:
+        emit(f"skipped: spec of {run_id} was already planned in drift mode from {parent}")
+        return run_id
+    run_script(settings, "run_drift.py", run_id, emit=emit)
     return run_id
 
 

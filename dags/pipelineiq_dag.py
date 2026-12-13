@@ -1,11 +1,12 @@
-"""PipelineIQ production DAG: landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver ->
+"""PipelineIQ production DAG: landing_and_profile -> drift_check -> profiler_agent -> planner -> approval_gate -> bronze -> silver ->
 gold -> run_report.
 
 Every task runs the existing stage script with the run id (no pipeline logic here). The run id is created by
 landing_and_profile and passed on through XCom, so one DAG run is self-contained. To resume an existing run (for
 example after the human approved), trigger with the parameter ``run_id``: landing is skipped, and when that run already
 has an approved spec the profiler agent and planner do nothing at all (no LLM call, no file touched); without an approved
-spec they run normally. The ``dataset`` parameter is optional and only used to land a new run. Task functions never name
+spec they run normally, except that a spec planned by the drift stage (inherited from the previous approved run) also
+skips them. drift_check compares a new delivery with the previous approved run (no LLM). The ``dataset`` parameter is optional and only used to land a new run. Task functions never name
 a parameter after an Airflow context key (run_id, params, ti, ...): their run id parameter is ``pipelineiq_run_id``. A stage that fails (non-zero exit, red reconciliation) fails its task and
 every downstream task is skipped (upstream_failed). Generated code is reused from the registry, so a re-trigger makes
 zero LLM calls. The answer-key evaluation is NOT part of this DAG (see pipelineiq_dev_evaluation_dag.py).
@@ -34,6 +35,7 @@ from pipelineiq.orchestration import (
     gate_instructions,
     is_landed,
     parse_run_id,
+    run_drift_unless_approved,
     run_script,
     run_stage_unless_approved,
 )
@@ -115,6 +117,16 @@ with DAG(
             raise AirflowFailException(str(exc)) from exc
 
     @task
+    def drift_check(pipelineiq_run_id: str) -> str:
+        """Deterministic schema-drift check against the previous approved run (no LLM). With an earlier approved run and
+        matching sources it plans the spec by inheritance (one approval per changed table, none when nothing changed);
+        otherwise the profiler agent and planner below do the full planning."""
+        try:
+            return run_drift_unless_approved(load_settings(), pipelineiq_run_id)
+        except StageFailed as exc:
+            raise AirflowFailException(str(exc)) from exc
+
+    @task
     def profiler_agent(pipelineiq_run_id: str) -> str:
         return _stage_unless_approved("run_profiler_agent.py", pipelineiq_run_id)
 
@@ -143,7 +155,8 @@ with DAG(
         return pipelineiq_run_id
 
     landed = landing_and_profile()
-    profiled = profiler_agent(landed)
+    drift_checked = drift_check(landed)
+    profiled = profiler_agent(drift_checked)
     planned = planner(profiled)
     approval_gate = ApprovalGateSensor(task_id="approval_gate", pipelineiq_run_id=planned, poke_interval=GATE_POKE_SECONDS,
                                        timeout=GATE_TIMEOUT_SECONDS, mode="reschedule")

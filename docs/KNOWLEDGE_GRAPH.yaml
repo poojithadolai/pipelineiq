@@ -76,7 +76,7 @@ nodes:
   - {id: DEC_MASK_PACK_VOCABULARY, type: decision, name: NER hits made only of the pack's entity/field-name words are not personal data}
   - {id: C_ORCHESTRATION, type: component, name: orchestration.py (run_script, approval_gate_status, gate_instructions; no pipeline logic), path: src/pipelineiq/orchestration.py, status: done}
   - {id: C_REPORT, type: component, name: report.py (collect and render_html build one self-contained run report with masked free text; token cost over all attempts and for the versions in use), path: src/pipelineiq/report.py, status: done}
-  - {id: DAG_PIPELINEIQ, type: script, name: dags/pipelineiq_dag.py (landing_and_profile -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom, optional run_id param resumes), status: done}
+  - {id: DAG_PIPELINEIQ, type: script, name: dags/pipelineiq_dag.py (landing_and_profile -> drift_check -> profiler_agent -> planner -> approval_gate -> bronze -> silver -> gold -> run_report; run_id via XCom, optional run_id param resumes), status: done}
   - {id: SENSOR_APPROVAL_GATE, type: component, name: ApprovalGateSensor (reschedule sensor; open only with pipeline_spec.approved.json AND no pending approval_request; prints approvals.py commands; timeout fails clearly), path: dags/pipelineiq_dag.py, status: done}
   - {id: DAG_DEV_EVALUATION, type: script, name: dags/pipelineiq_dev_evaluation_dag.py (DEV ONLY, paused by default, separate from production; runs run_evaluation.py), status: done}
   - {id: S_BUILD_RUN_REPORT, type: script, name: scripts/pipeline/build_run_report.py (lake + ops DB + reconciliation files -> report.html, no LLM), status: done}
@@ -163,6 +163,18 @@ nodes:
   - {id: STEP_6, type: step, name: Step 6 policy and flag semantics, Silver generate-test-heal, quarantine, status: done, note: 6d fixed date handling after real runs; full real Silver run pending}
   - {id: STEP_7, type: step, name: Step 7 ledger evaluator gold DAG UI, status: pending}
   - {id: STEP_9, type: step, name: Step 9 Airflow DAG, approval-gate sensor and run report, status: done, note: built and tested; first real DAG run pending}
+  # --- Step 10: schema drift and evolution
+  - {id: C_TABLE_IDENTITY, type: component, name: table_identity.py (logical table id = stem without digit-only parts + extension + table; match_tables pairs unique identities), path: src/pipelineiq/table_identity.py, status: done}
+  - {id: C_DRIFT, type: component, name: drift.py (deterministic detector; findings COLUMN_RENAMED_CANDIDATE with computed score, COLUMN_ADDED, COLUMN_REMOVED, TYPE_CHANGED, FORMAT_CHANGED, ROWCOUNT_CHANGED; used_columns of the previous spec), path: src/pipelineiq/drift.py, status: done}
+  - {id: C_DRIFT_PLAN, type: component, name: drift_plan.py (planner in drift mode without LLM; inherits decisions; one DR_T## approval per changed table; DX_T## ignored extra columns; spec v N+1 with parent and spec_diff), path: src/pipelineiq/drift_plan.py, status: done}
+  - {id: C_LINEAGE, type: component, name: codegen/lineage.py (drift report location; fingerprints of the previous approved run as evolve parent hints), path: src/pipelineiq/codegen/lineage.py, status: done}
+  - {id: S_RUN_DRIFT, type: script, name: scripts/pipeline/run_drift.py (detect drift, draft spec v2, approval requests; no LLM), status: done}
+  - {id: S_MAKE_DRIFT_DELIVERY, type: script, name: scripts/demo/make_drift_delivery.py (demo delivery with a renamed column, a changed value header and an extra column in data/demo/drift_delivery; never in data/synthetic), status: done}
+  - {id: D_DRIFT_REPORT, type: data_asset, name: data/lake/drift/run_id=*/drift_report.json (mode inherit or full_planning_required or none; findings per table; lineage hints)}
+  - {id: D_SPEC_DIFF, type: data_asset, name: data/lake/spec/run_id=*/spec_diff.json (changes between spec version N and N+1)}
+  - {id: DEC_EVOLVE_FROM_PARENT, type: decision, name: Registry lookup = exact fingerprint reuse, else EVOLVE from the approved version of the same logical unit (previous code as baseline; new tests generated blind; max 3 heals; fresh generation only if evolution fails); meta.json keeps mode, parent, uses and code.diff}
+  - {id: DEC_DRIFT_DETERMINISTIC, type: decision, name: Drift detection, confidence and planning are deterministic code; unchanged decisions are inherited without re-approval; only changed items open ONE approval per table}
+  - {id: STEP_10, type: step, name: Step 10 schema drift detection and self-healing evolution, status: built, note: fake-LLM tested; first real drift run pending}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
   - {from: D_REFERENCE, to: C_LANDING, rel: input_of}
@@ -366,3 +378,26 @@ edges:
   - {from: C_REPORT, to: D_GOLD_RECON, rel: reads}
   - {from: C_REPORT, to: D_QUARANTINE, rel: reads_masked_examples}
   - {from: C_REPORT, to: C_MASKING, rel: masks_free_text_with}
+  - {from: DAG_PIPELINEIQ, to: S_RUN_DRIFT, rel: calls_drift_check_after_landing}
+  - {from: S_RUN_DRIFT, to: C_DRIFT_PLAN, rel: runs}
+  - {from: C_DRIFT_PLAN, to: C_DRIFT, rel: uses}
+  - {from: C_DRIFT, to: C_TABLE_IDENTITY, rel: pairs_tables_with}
+  - {from: C_DRIFT, to: C_INVENTORY, rel: uses_type_hints}
+  - {from: C_DRIFT_PLAN, to: C_INVENTORY, rel: maps_ids_between_runs_by_name}
+  - {from: C_DRIFT_PLAN, to: C_SPEC, rel: builds_spec_version_n_plus_1}
+  - {from: C_DRIFT_PLAN, to: C_SPEC_APPROVAL, rel: finalizes_when_no_approval_needed}
+  - {from: C_DRIFT_PLAN, to: T_APPROVAL, rel: one_request_per_changed_table}
+  - {from: C_DRIFT_PLAN, to: C_LINEAGE, rel: computes_parent_fingerprints}
+  - {from: C_DRIFT_PLAN, to: D_DRIFT_REPORT, rel: writes}
+  - {from: C_DRIFT_PLAN, to: D_SPEC_DIFF, rel: writes}
+  - {from: C_DRIFT_PLAN, to: T_AGENT_ACTIONS, rel: logs_drift_detected_decisions_inherited_ignored_extra_column}
+  - {from: S_MAKE_DRIFT_DELIVERY, to: D_LANDING_FILES, rel: reads_landed_files_of_latest_run}
+  - {from: C_LINEAGE, to: C_BRONZE_LOOP, rel: parent_hints_for_evolve}
+  - {from: C_LINEAGE, to: C_SILVER_LOOP, rel: parent_hints_for_evolve}
+  - {from: C_BRONZE_LOOP, to: DEC_EVOLVE_FROM_PARENT, rel: implements}
+  - {from: C_SILVER_LOOP, to: DEC_EVOLVE_FROM_PARENT, rel: implements}
+  - {from: C_CODEGEN_REGISTRY, to: DEC_EVOLVE_FROM_PARENT, rel: parent_candidate_and_code_diff_lineage}
+  - {from: C_DRIFT_PLAN, to: DEC_DRIFT_DETERMINISTIC, rel: implements}
+  - {from: C_REPORT, to: D_DRIFT_REPORT, rel: reads_schema_drift_section}
+  - {from: C_ORCHESTRATION, to: S_RUN_DRIFT, rel: run_drift_unless_approved}
+  - {from: STEP_10, to: C_DRIFT_PLAN, rel: delivers}

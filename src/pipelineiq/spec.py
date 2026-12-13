@@ -160,6 +160,7 @@ class DecisionStatus(StrEnum):
     PENDING_APPROVAL = "pending_approval"
     APPROVED = "approved"
     CHANGED = "changed"
+    INHERITED = "inherited"  # carried over unchanged from the previous approved spec (drift mode)
 
 
 class Decision(DecisionDraft):
