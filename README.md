@@ -116,4 +116,4 @@ A rule pack is a folder under `rulepacks/` with `rule_pack.yaml` (entities and f
 - The sandbox is not a hard boundary (see above).
 - 13 BAD_TIMESTAMP gap intervals cannot be placed on the time grid (their timestamp is invalid), so the gap report lists them as UNEXPLAINED; this is why gap reason accuracy is 0.9814, not 1.0.
 - The drift demo has been verified on one drifted delivery; drift mode needs every table to pair with the previous run, otherwise full planning runs.
-- The Airflow DAG is verified for structure and gate logic in tests; the scripts it calls have been run end to end by hand. The approval step is manual by design.
+- The Airflow DAG has been run end to end in resume mode on `run_20261211T103216Z` (all nine tasks green, zero LLM calls; profiler and planner skipped because an approved spec exists), including its `drift_check` stage. The schema drift demo itself was run with the scripts, not through the DAG. The approval step is manual by design.
