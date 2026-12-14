@@ -1,6 +1,6 @@
 # PipelineIQ knowledge graph (generated - edit KNOWLEDGE_GRAPH.yaml, not this file)
 
-Updated: 2026-12-13. Nodes: 159, edges: 225.
+Updated: 2026-12-13. Nodes: 162, edges: 228.
 
 ```mermaid
 flowchart LR
@@ -62,6 +62,7 @@ flowchart LR
     C_DRIFT["drift.py  deterministic detector; findings COLUMN_RENAMED_CANDIDATE with computed score"]
     C_DRIFT_PLAN["drift_plan.py  planner in drift mode without LLM; inherits decisions; one DR_T## approval per changed table; DX_T## ignored extra columns; spec v N+1 with parent and spec_diff"]
     C_LINEAGE["codegen/lineage.py  drift report location; fingerprints of the previous approved run as evolve parent hints"]
+    C_EQUIVALENCE["equivalence.py  compare two runs from lake outputs; Silver/quarantine/Gold equal"]
   end
   subgraph agents[Agents]
     A_SILVER_AGENTS["Silver Code Generator"]
@@ -97,6 +98,7 @@ flowchart LR
     D_SPEC_JSON["data/lake/spec/run_id=*/pipeline_spec .approved .json"]
     D_DRIFT_REPORT["data/lake/drift/run_id=*/drift_report.json  mode inherit or full_planning_required or none; findings per table; lineage hints"]
     D_SPEC_DIFF["data/lake/spec/run_id=*/spec_diff.json  changes between spec version N and N+1"]
+    D_EQUIVALENCE["data/lake/report/run_id=*/equivalence.json"]
   end
   subgraph db_tables[Ops database tables]
     T_PIPELINE_RUN["pipeline_run"]
@@ -278,6 +280,8 @@ flowchart LR
   C_LINEAGE -->|parent_hints_for_evolve| C_BRONZE_LOOP
   C_LINEAGE -->|parent_hints_for_evolve| C_SILVER_LOOP
   C_REPORT -->|reads_schema_drift_section| D_DRIFT_REPORT
+  C_EQUIVALENCE -->|writes| D_EQUIVALENCE
+  C_REPORT -->|reads_equivalence_section| D_EQUIVALENCE
   style L_LEDGER stroke-dasharray: 5 5
   style A_REPORTER stroke-dasharray: 5 5
   style A_INSIGHTS stroke-dasharray: 5 5
@@ -364,6 +368,7 @@ Dashed boxes are pending (not built yet).
 | C_DRIFT | drift.py (deterministic detector; findings COLUMN_RENAMED_CANDIDATE with computed score | done | src/pipelineiq/drift.py |
 | C_DRIFT_PLAN | drift_plan.py (planner in drift mode without LLM; inherits decisions; one DR_T## approval per changed table; DX_T## ignored extra columns; spec v N+1 with parent and spec_diff) | done | src/pipelineiq/drift_plan.py |
 | C_LINEAGE | codegen/lineage.py (drift report location; fingerprints of the previous approved run as evolve parent hints) | done | src/pipelineiq/codegen/lineage.py |
+| C_EQUIVALENCE | equivalence.py (compare two runs from lake outputs; Silver/quarantine/Gold equal | done | src/pipelineiq/equivalence.py |
 
 ## Agents
 
@@ -415,6 +420,7 @@ Dashed boxes are pending (not built yet).
 | D_SPEC_JSON | data/lake/spec/run_id=*/pipeline_spec(.approved).json |  |  |
 | D_DRIFT_REPORT | data/lake/drift/run_id=*/drift_report.json (mode inherit or full_planning_required or none; findings per table; lineage hints) |  |  |
 | D_SPEC_DIFF | data/lake/spec/run_id=*/spec_diff.json (changes between spec version N and N+1) |  |  |
+| D_EQUIVALENCE | data/lake/report/run_id=*/equivalence.json |  |  |
 
 ## Ops database tables
 
@@ -452,6 +458,7 @@ Dashed boxes are pending (not built yet).
 | S_RENDER_KG | scripts/dev/render_knowledge_graph.py |  |  |
 | S_RUN_DRIFT | scripts/pipeline/run_drift.py (detect drift | done |  |
 | S_MAKE_DRIFT_DELIVERY | scripts/demo/make_drift_delivery.py (demo delivery with a renamed column | done |  |
+| S_COMPARE_RUNS | scripts/pipeline/compare_runs.py (baseline vs candidate; EQUIVALENT or DIFFERENT; writes equivalence.json) | done |  |
 
 ## External services
 

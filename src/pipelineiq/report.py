@@ -279,6 +279,15 @@ def drift_section(settings: Settings, ops: Any, run_id: str, actions: list[Mappi
     return out
 
 
+def _equivalence(settings: Settings, run_id: str, mask: Mask) -> dict[str, Any] | None:
+    """equivalence.json of the run (written by compare_runs.py) with its free text masked."""
+    eq = _json(_layer(settings, "report", run_id) / "equivalence.json")
+    if eq is None:
+        return None
+    eq["differences"] = [mask(x) for x in eq["differences"]]
+    return eq
+
+
 def collect(settings: Settings, ops: Any, run_id: str, mask: Mask) -> dict[str, Any]:
     """Everything the report shows, read from the lake, the ops database and the reconciliation files."""
     dsn = settings.ops_db_dsn
@@ -299,6 +308,7 @@ def collect(settings: Settings, ops: Any, run_id: str, mask: Mask) -> dict[str, 
         "quarantine": quarantine_examples(settings, run_id, mask),
         "flags": silver.get("flags") or {},
         "decisions": human_decisions(ops.list_approval_requests(dsn, run_id), spec, mask),
+        "equivalence": _equivalence(settings, run_id, mask),
         "drift": drift_section(settings, ops, run_id, actions, versions, spec, mask),
     }
 
@@ -445,6 +455,18 @@ def render_html(d: Mapping[str, Any]) -> str:
             add(f'<p class="mute">tokens spent on evolution {_fmt(spent)} vs {_fmt(fresh)} that generating the same code '
                 "fresh cost in the previous run; code diffs are stored next to each version in the registry (code.diff)</p>")
 
+    eq = d.get("equivalence")
+    if eq:
+        add("<h2>Equivalence with the previous run</h2>")
+        add(f'<p>candidate {escape(eq["candidate"])} vs baseline {escape(eq["baseline"])}: '
+            f'<b class="{"ok" if eq["verdict"] == "EQUIVALENT" else "bad"}">{escape(eq["verdict"])}</b> '
+            f'({eq["difference_count"]} differences)</p>')
+        add(_table(["layer", "entity", "baseline rows", "candidate rows", "differences"],
+                   [[r["layer"], r["entity"], r["baseline_rows"], r["candidate_rows"], r["differences"]] for r in eq["rows"]], {2, 3, 4}))
+        if eq["differences"]:
+            add("<p>first differences:</p><pre>" + escape("\n".join(eq["differences"])) + "</pre>")
+        add("<h3>Columns dropped from Silver on purpose</h3>" + _table(["decision", "what", "reason"], [
+            [x["decision"], x["summary"], x["reason"]] for x in eq["dropped_columns"]]))
     add("<h2>Flags</h2>" + _table(["flag", "records"], [[f, n] for f, n in sorted(d["flags"].items())], {1}))
 
     dec = d["decisions"]

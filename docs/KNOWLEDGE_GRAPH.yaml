@@ -175,6 +175,9 @@ nodes:
   - {id: DEC_EVOLVE_FROM_PARENT, type: decision, name: Registry lookup = exact fingerprint reuse, else EVOLVE from the approved version of the same logical unit (previous code as baseline; new tests generated blind; max 3 heals; fresh generation only if evolution fails); meta.json keeps mode, parent, uses and code.diff}
   - {id: DEC_DRIFT_DETERMINISTIC, type: decision, name: Drift detection, confidence and planning are deterministic code; unchanged decisions are inherited without re-approval; only changed items open ONE approval per table}
   - {id: STEP_10, type: step, name: Step 10 schema drift detection and self-healing evolution, status: built, note: fake-LLM tested; first real drift run pending}
+  - {id: C_EQUIVALENCE, type: component, name: equivalence.py (compare two runs from lake outputs; Silver/quarantine/Gold equal, Bronze counts and refs; dropped DX columns), path: src/pipelineiq/equivalence.py, status: done}
+  - {id: S_COMPARE_RUNS, type: script, name: scripts/pipeline/compare_runs.py (baseline vs candidate; EQUIVALENT or DIFFERENT; writes equivalence.json), status: done}
+  - {id: D_EQUIVALENCE, type: data_asset, name: data/lake/report/run_id=*/equivalence.json}
 edges:
   - {from: D_SOURCES, to: C_LANDING, rel: input_of}
   - {from: D_REFERENCE, to: C_LANDING, rel: input_of}
@@ -401,3 +404,6 @@ edges:
   - {from: C_REPORT, to: D_DRIFT_REPORT, rel: reads_schema_drift_section}
   - {from: C_ORCHESTRATION, to: S_RUN_DRIFT, rel: run_drift_unless_approved}
   - {from: STEP_10, to: C_DRIFT_PLAN, rel: delivers}
+  - {from: S_COMPARE_RUNS, to: C_EQUIVALENCE, rel: runs}
+  - {from: C_EQUIVALENCE, to: D_EQUIVALENCE, rel: writes}
+  - {from: C_REPORT, to: D_EQUIVALENCE, rel: reads_equivalence_section}
