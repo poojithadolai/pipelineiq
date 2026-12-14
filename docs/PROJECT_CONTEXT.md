@@ -1,6 +1,6 @@
 # PipelineIQ - full project context
 
-Reference document. Read only the sections a task needs (section numbers are given in the task prompt). Short always-on rules live in `.github/copilot-instructions.md`.
+Reference document. Read only the sections a task needs (section numbers are given in the task prompt).
 
 ## 1. What we are building
 

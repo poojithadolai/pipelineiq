@@ -1,9 +1,8 @@
 # PipelineIQ - project state (last updated 2026-12-13, verified against repo)
 
-## Owner and context
-- Poojitha Dolai, Software Engineer Trainee at Techwave (Hyderabad). Hackathon: Nalora Forge AI Hackathon, Theme 1 (Accelerators for Client Use Cases), Agentic + Data Engineering. Use case: Utilities smart-meter data.
-- Preferences: accuracy over cost; avoid overengineering; professional production-style names; wants step-by-step commands. Limited LLM-assistant credits (GitHub Copilot credits ran out in the middle of Step 4, work continues with Claude).
-- Environment: WSL2 Ubuntu 24.04 on Windows, Python 3.12, venv `~/pipelineiq/.venv`, VS Code connected to WSL. Free-plan Claude chat sessions in the cloud cannot reach her files; she moves files by zip or paste.
+## Context
+- Nalora Forge AI Hackathon, Theme 1 (Accelerators for Client Use Cases), Agentic + Data Engineering. Use case: Utilities smart-meter data.
+- Environment: WSL2 Ubuntu 24.04 on Windows, Python 3.12, venv `~/pipelineiq/.venv`.
 
 ## Step status
 | Step | Content | Status | Evidence |
@@ -246,7 +245,7 @@ Needs a landed run with an approved spec and generated Bronze/Silver (the real r
 - Terminal 2: `sudo service postgresql start` (background service, no terminal needed), `source scripts/env.sh`, `scripts/vault/seed_llm_secret.sh` (asks for endpoint, key, model; endpoint is the Foundry resource URL without /openai/v1), then run scripts.
 - Tests: `source scripts/env.sh && pytest -q` (the Postgres integration test skips if the DB is unreachable).
 - Pipeline scripts: `python scripts/ops/init_ops_db.py`, `python scripts/pipeline/run_landing_and_profile.py`, `python scripts/pipeline/run_profiler_agent.py` (real LLM; about 70k tokens), `python scripts/pipeline/run_planner.py` (real LLM), `python scripts/pipeline/run_through_plan.py` (new run: landing, profile, Profiler, Planner; real LLM), `python scripts/pipeline/show_spec.py`, `python scripts/pipeline/approvals.py list --status pending`.
-- Do not use placeholder commands like `vault kv put ... <endpoint>`; Copilot printed those and they fail.
+- Do not use placeholder commands like `vault kv put ... <endpoint>`; they fail. Use `scripts/vault/seed_llm_secret.sh`.
 - Zone.Identifier files appear when dragging files from Windows into WSL; delete with `find ~/pipelineiq -name "*Zone.Identifier" -delete`.
 
 ## Open items

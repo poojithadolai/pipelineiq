@@ -153,7 +153,7 @@ nodes:
   - {id: DEC_CODE_BOOKKEEPING, type: decision, name: Code links transformations to decisions and marks absent fields; the agent only maps and decides}
   - {id: DEC_TRUSTED_STATIC, type: decision, name: Pack-authored static text (domain brief, rule pack summary) bypasses masking, flagged trusted_static in prompt_audit_log}
   - {id: DEC_DEV_VAULT, type: decision, name: Dev-mode Vault, re-seed secret each start}
-  - {id: DEC_COPILOT_VS_RUNTIME, type: decision, name: Copilot/Claude build the project; runtime agents live in PipelineIQ code}
+  - {id: DEC_BUILD_VS_RUNTIME_AGENTS, type: decision, name: Coding assistants are used only at build time to write the platform; the runtime agents that generate loaders and transforms live inside the product code and run under its gates}
   # --- steps
   - {id: STEP_1, type: step, name: Step 1 platform runtime, status: done}
   - {id: STEP_2, type: step, name: Step 2 ops store landing profile masking, status: done}

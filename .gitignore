@@ -5,3 +5,4 @@ data/lake/
 __pycache__/
 *.pyc
 data/demo/
+CLAUDE.md

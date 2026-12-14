@@ -490,7 +490,7 @@ Dashed boxes are pending (not built yet).
 | DEC_CODE_BOOKKEEPING | Code links transformations to decisions and marks absent fields; the agent only maps and decides |  |  |
 | DEC_TRUSTED_STATIC | Pack-authored static text (domain brief |  |  |
 | DEC_DEV_VAULT | Dev-mode Vault |  |  |
-| DEC_COPILOT_VS_RUNTIME | Copilot/Claude build the project; runtime agents live in PipelineIQ code |  |  |
+| DEC_BUILD_VS_RUNTIME_AGENTS | Coding assistants are used only at build time to write the platform; the runtime agents that generate loaders and transforms live inside the product code and run under its gates |  |  |
 | DEC_EVOLVE_FROM_PARENT | Registry lookup = exact fingerprint reuse |  |  |
 | DEC_DRIFT_DETERMINISTIC | Drift detection |  |  |
 
