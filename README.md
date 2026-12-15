@@ -112,8 +112,10 @@ A rule pack is a folder under `rulepacks/` with `rule_pack.yaml` (entities and f
 - Generated code is checked statically and run in a subprocess sandbox with a restricted environment. The sandbox is **not** a hard security boundary (no chroot or container), so do not run it on untrusted data or with untrusted agent definitions.
 
 ## Known limitations
-- One synthetic dataset and one real rule pack; the second pack is only a test fixture.
-- The sandbox is not a hard boundary (see above).
-- 13 BAD_TIMESTAMP gap intervals cannot be placed on the time grid (their timestamp is invalid), so the gap report lists them as UNEXPLAINED; this is why gap reason accuracy is 0.9814, not 1.0.
-- The drift demo has been verified on one drifted delivery; drift mode needs every table to pair with the previous run, otherwise full planning runs.
-- The Airflow DAG has been run end to end in resume mode on `run_20261211T103216Z` (all nine tasks green, zero LLM calls; profiler and planner skipped because an approved spec exists), including its `drift_check` stage. The schema drift demo itself was run with the scripts, not through the DAG. The approval step is manual by design.
+We state these openly so you can judge what the results do and do not show.
+- **One dataset, one real rule pack.** Everything was measured on one synthetic smart-meter dataset. The telecom pack is a small test fixture that proves the engine is domain-neutral in tests; it has not been run end to end with a real LLM on its own dataset. A new domain needs a new rule pack, and a new source may need a reader change (the JSON reader assumes the AMI payload shape).
+- **The sandbox is a safety layer, not a hard boundary.** Generated code is reviewed statically and run in a restricted subprocess. There is no chroot or container (see Security notes).
+- **13 gap intervals are left UNEXPLAINED on purpose.** Their source timestamp is invalid, so they cannot be placed on the time grid. The gap report does not guess a reason for them, which is why gap-reason accuracy is 0.9814 (687 of 700) and not 1.0.
+- **Drift has been verified on one drifted delivery.** Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
+- **Airflow coverage.** The DAG has been run end to end in resume mode on `run_20261211T103216Z` (all nine tasks green, zero LLM calls). A schema drift run also went through the DAG: landing, `drift_check` (two column renames detected, score 0.905 and 0.892), one human approval, then Bronze, Silver, Gold and the report, all nine tasks green with zero LLM calls and output equivalent to the earlier runs. The drift demo has been run through the DAG once, in this reverse direction.
+- **Approvals are manual by design.** Low-confidence decisions wait for a person; the system never approves them itself.
