@@ -59,6 +59,8 @@ All numbers come from files under `data/lake/` (reconciliation, evaluation, equi
 
 The evaluation reads an answer key that only the evaluator may open; no agent ever sees it (`data/lake/eval/run_id=run_20261211T103216Z/evaluation.md`).
 
+**Airflow.** The DAG ran end to end twice, nine of nine tasks green and zero LLM calls both times: once in resume mode on `run_20261211T103216Z` (profiler and planner skipped because an approved spec exists), and once on a new drift run, `run_20261215T054443Z`: landing, `drift_check` (two column renames detected, scores 0.905 and 0.892), one human approval, then Bronze, Silver, Gold and the report, with output equivalent to the earlier runs.
+
 ## Schema drift in five lines
 1. A new delivery of a known source arrives with a renamed column, a renamed value header and an extra column.
 2. A deterministic detector compares it with the previous approved run and writes typed findings (rename candidates with a computed score, added, removed, type, format, row count).
@@ -116,6 +118,5 @@ We state these openly so you can judge what the results do and do not show.
 - **One dataset, one real rule pack.** Everything was measured on one synthetic smart-meter dataset. The telecom pack is a small test fixture that proves the engine is domain-neutral in tests; it has not been run end to end with a real LLM on its own dataset. A new domain needs a new rule pack, and a new source may need a reader change (the JSON reader assumes the AMI payload shape).
 - **The sandbox is a safety layer, not a hard boundary.** Generated code is reviewed statically and run in a restricted subprocess. There is no chroot or container (see Security notes).
 - **13 gap intervals are left UNEXPLAINED on purpose.** Their source timestamp is invalid, so they cannot be placed on the time grid. The gap report does not guess a reason for them, which is why gap-reason accuracy is 0.9814 (687 of 700) and not 1.0.
-- **Drift has been verified on one drifted delivery.** Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
-- **Airflow coverage.** The DAG has been run end to end in resume mode on `run_20261211T103216Z` (all nine tasks green, zero LLM calls). A schema drift run also went through the DAG: landing, `drift_check` (two column renames detected, score 0.905 and 0.892), one human approval, then Bronze, Silver, Gold and the report, all nine tasks green with zero LLM calls and output equivalent to the earlier runs. The drift demo has been run through the DAG once, in this reverse direction.
+- **Drift has been verified on one drifted delivery.** It ran once with the scripts and once through Airflow, the second time in the reverse direction (original data compared with the drifted run). Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
 - **Approvals are manual by design.** Low-confidence decisions wait for a person; the system never approves them itself.
