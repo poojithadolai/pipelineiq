@@ -110,6 +110,12 @@ A rule pack is a folder under `rulepacks/` with `rule_pack.yaml` (entities and f
 ## Data
 `data/synthetic/` is synthetic, generated data (20 meters, 480 half-hours, with injected quality problems); it contains no real people. Its `ground_truth/` folder is the answer key, read only by the evaluator.
 
+## Credits and acknowledgements
+- **Data sources.** We generated the synthetic dataset ourselves, with the help of Claude, from three open datasets: **Low Carbon London** (published through 4TU), **UCI Household Power Consumption**, and **UCI ElectricityLoadDiagrams**. Our data dictionary records the sources as CC BY 4.0. We changed the data: we selected and reshaped it, replaced meter, customer, tariff and personal values with synthetic ones, linked voltage from a different dataset synthetically, and injected quality problems. The credit is repeated in `data/synthetic/utilities_smart_meter_v1/DATA_DICTIONARY.md`.
+- **Open-source tools.** PipelineIQ builds on Polars, DuckDB, PyArrow, openpyxl, Pydantic, PyYAML, Microsoft Presidio, spaCy, Apache Airflow, PostgreSQL, HashiCorp Vault (with hvac), the OpenAI Python SDK and pytest. Each keeps its own license.
+- **AI assistance.** We used Claude Code (Anthropic) to help write code, tests and documentation and to generate the dataset. The team directed and reviewed the work. At run time the agents call an LLM hosted on Azure Foundry.
+- **Originality.** The code, rule pack, tests and documents in this repository are our own work, apart from the third-party tools and datasets above.
+
 ## Security notes
 - No keys in the repo. `.env` is git-ignored and `.env.example` holds placeholders only. The LLM endpoint and key live only in Vault (`secret/llm`), entered interactively; scripts read them at run time and never print them.
 - Vault runs in dev mode (in memory): the secret must be re-seeded after each restart. Production would use a persistent Vault.
