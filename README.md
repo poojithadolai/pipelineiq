@@ -7,6 +7,7 @@ PipelineIQ is a multi-agent data engineering accelerator (Nalora Forge AI Hackat
 - **Generate once, run many.** Accepted code is stored under `generated/` by fingerprint and re-run deterministically. A second run makes zero LLM calls. When a schema changes, the stored code is *evolved* from its previous version instead of regenerated.
 - **PII is masked before any LLM call.** The LLM sees only schema, statistics, rule packs and masked samples, never bulk data. The masking gate (Presidio + known entities + column policy) is code, runs before every call, and every prompt is logged in `prompt_audit_log`.
 - **Every record is accounted for.** For every source table: landed = Bronze = Silver + quarantine, per record, with a reason code for every quarantined row. Gold totals are checked against Silver.
+- **People stay in control.** Low-confidence decisions wait for a human approval, by design; the system never approves them itself. Only the decisions the data does not settle are asked (8 of 27 in the demo run), each with its evidence.
 
 ## Architecture
 ```mermaid
@@ -118,5 +119,4 @@ We state these openly so you can judge what the results do and do not show.
 - **One dataset, one real rule pack.** Everything was measured on one synthetic smart-meter dataset. The telecom pack is a small test fixture that proves the engine is domain-neutral in tests; it has not been run end to end with a real LLM on its own dataset. A new domain needs a new rule pack, and a new source may need a reader change (the JSON reader assumes the AMI payload shape).
 - **The sandbox is a safety layer, not a hard boundary.** Generated code is reviewed statically and run in a restricted subprocess. There is no chroot or container (see Security notes).
 - **13 gap intervals are left UNEXPLAINED on purpose.** Their source timestamp is invalid, so they cannot be placed on the time grid. The gap report does not guess a reason for them, which is why gap-reason accuracy is 0.9814 (687 of 700) and not 1.0.
-- **Drift has been verified on one drifted delivery.** It ran once with the scripts and once through Airflow, the second time in the reverse direction (original data compared with the drifted run). Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
-- **Approvals are manual by design.** Low-confidence decisions wait for a person; the system never approves them itself.
+- **Drift has been verified in both directions, on one dataset.** Renames plus an added column ran with the scripts; renames plus a removed column ran through Airflow (original data compared with the drifted run). Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
