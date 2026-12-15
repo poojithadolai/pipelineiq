@@ -69,6 +69,8 @@ The evaluation reads an answer key that only the evaluator may open; no agent ev
 4. Only the changed units are evolved from their previous code (new blind tests, at most 3 heals, fresh generation only if that fails); everything else is reused with zero LLM calls.
 5. In the demo run, 3 findings and one approval were needed, and `compare_runs.py` proves the drifted run's Silver, quarantine and Gold equal the original's.
 
+Drift mode needs every table to pair one-to-one with the previous run (otherwise full planning runs), and the rename scoring thresholds are our own design choices.
+
 ## How to run
 Prerequisites: WSL or Linux, Python 3.12+, PostgreSQL 16, HashiCorp Vault, an LLM endpoint (OpenAI Responses API compatible).
 
@@ -119,4 +121,3 @@ We state these openly so you can judge what the results do and do not show.
 - **One dataset, one real rule pack.** Everything was measured on one synthetic smart-meter dataset. The telecom pack is a small test fixture that proves the engine is domain-neutral in tests; it has not been run end to end with a real LLM on its own dataset. A new domain needs a new rule pack, and a new source may need a reader change (the JSON reader assumes the AMI payload shape).
 - **The sandbox is a safety layer, not a hard boundary.** Generated code is reviewed statically and run in a restricted subprocess. There is no chroot or container (see Security notes).
 - **13 gap intervals are left UNEXPLAINED on purpose.** Their source timestamp is invalid, so they cannot be placed on the time grid. The gap report does not guess a reason for them, which is why gap-reason accuracy is 0.9814 (687 of 700) and not 1.0.
-- **Drift has been verified in both directions, on one dataset.** Renames plus an added column ran with the scripts; renames plus a removed column ran through Airflow (original data compared with the drifted run). Drift mode needs every table to pair with the previous run; otherwise full planning runs. Rename scoring thresholds are our own choices and should be tuned on more deliveries.
